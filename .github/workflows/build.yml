@@ -37,21 +37,21 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
 
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
+      - name: Flutter kur
+        run: |
+          git clone https://github.com/flutter/flutter.git -b stable --depth 1 C:\flutter
+          "C:\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - run: flutter --version
 
       - name: Windows klasorunu olustur
         run: flutter create --org com.kuzi --project-name pdf_not --platforms windows .
 
       - name: Pencere adini ayarla
-        run: sed -i 's/L"pdf_not"/L"PDF Not"/' windows/runner/main.cpp
+        run: (Get-Content windows/runner/main.cpp) -replace 'L"pdf_not"', 'L"PDF Not"' | Set-Content windows/runner/main.cpp
 
       - run: flutter pub get
 
