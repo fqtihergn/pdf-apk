@@ -2,11 +2,22 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
+
+import 'pane.dart' show isDesktop;
 
 import 'reader_page.dart';
+import 'settings.dart';
 import 'storage.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await settings.load();
+  if (isDesktop) {
+    try {
+      await windowManager.ensureInitialized();
+    } catch (_) {}
+  }
   runApp(const PdfNotApp());
 }
 
@@ -36,6 +47,7 @@ class LibraryPage extends StatefulWidget {
 
 class _LibraryPageState extends State<LibraryPage> {
   List<File> _files = [];
+  final Map<String, int> _pages = {};
   bool _loading = true;
 
   @override
@@ -52,6 +64,10 @@ class _LibraryPageState extends State<LibraryPage> {
         .where((f) => f.path.toLowerCase().endsWith('.pdf'))
         .toList();
     files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+    for (final f in files) {
+      final p = await lastPageOf(f);
+      if (p != null) _pages[f.path] = p;
+    }
     if (!mounted) return;
     setState(() {
       _files = files;
@@ -149,6 +165,9 @@ class _LibraryPageState extends State<LibraryPage> {
                           color: Color(0xFFC62828)),
                       title: Text(displayName(f.path),
                           maxLines: 2, overflow: TextOverflow.ellipsis),
+                      subtitle: _pages[f.path] == null
+                          ? null
+                          : Text('Sayfa ${_pages[f.path]}'),
                       onTap: () => _open(f),
                       trailing: IconButton(
                         icon: const Icon(Icons.delete_outline),
