@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:pdfx/pdfx.dart';
 
 import 'ink.dart';
@@ -29,6 +30,8 @@ const _hlColors = <int>[
 const _penSizes = <double>[1.5, 3.0, 5.0];
 const _hlSizes = <double>[12.0, 20.0, 30.0];
 const _sizeNames = <String>['İnce', 'Orta', 'Kalın'];
+
+final bool _desktop = Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
 const double _gap = 10;
 const double _maxScale = 6;
@@ -450,6 +453,22 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     });
   }
 
+  /// PC: fare tekerlegi kaydirir, Ctrl + teker yakinlastirir.
+  void _onSignal(PointerSignalEvent e) {
+    if (!_desktop || e is! PointerScrollEvent || _rects.isEmpty) return;
+    final s = _scale;
+    final m = _tc.value.storage;
+    if (HardwareKeyboard.instance.isControlPressed) {
+      final ns = (s * math.exp(-e.scrollDelta.dy / 300))
+          .clamp(1.0, _maxScale)
+          .toDouble();
+      final scene = _tc.toScene(e.localPosition);
+      _tc.value = _matrix(ns, e.localPosition - scene * ns);
+    } else {
+      _tc.value = _matrix(s, Offset(m[12], m[13]) - e.scrollDelta);
+    }
+  }
+
   void _beginTwo() {
     final pts = _pointers.values.toList();
     final a = pts[0], b = pts[1];
@@ -630,6 +649,20 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): _undo,
+        const SingleActivator(LogicalKeyboardKey.keyY, control: true): _redo,
+        const SingleActivator(LogicalKeyboardKey.digit1): () => _selectTool(Tool.hand),
+        const SingleActivator(LogicalKeyboardKey.digit2): () => _selectTool(Tool.pen),
+        const SingleActivator(LogicalKeyboardKey.digit3): () => _selectTool(Tool.highlighter),
+        const SingleActivator(LogicalKeyboardKey.digit4): () => _selectTool(Tool.eraser),
+      },
+      child: Focus(autofocus: true, child: _buildScaffold()),
+    );
+  }
+
+  Widget _buildScaffold() {
     return Scaffold(
       backgroundColor: const Color(0xFFE6E8EB),
       appBar: AppBar(
@@ -683,13 +716,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           onPointerMove: _onMove,
           onPointerUp: _onUp,
           onPointerCancel: _onUp,
+          onPointerSignal: _onSignal,
           child: InteractiveViewer(
             transformationController: _tc,
             constrained: false,
             minScale: 1,
             maxScale: _maxScale,
             panEnabled: !drawing,
-            scaleEnabled: !drawing,
+            scaleEnabled: !drawing && !_desktop,
             boundaryMargin: EdgeInsets.zero,
             child: SizedBox(
               width: _layoutW,

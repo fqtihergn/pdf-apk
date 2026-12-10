@@ -3,18 +3,18 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 
 Future<Directory> pdfDir() async {
-  final base = await getApplicationDocumentsDirectory();
+  final base = await getApplicationSupportDirectory();
   final d = Directory('${base.path}/pdfs');
   await d.create(recursive: true);
   return d;
 }
 
 Future<File> notesFileFor(File pdf) async {
-  final base = await getApplicationDocumentsDirectory();
+  final base = await getApplicationSupportDirectory();
   return File('${base.path}/notes/${fileName(pdf.path)}.json');
 }
 
-String fileName(String path) => path.split(Platform.pathSeparator).last;
+String fileName(String path) => path.split(RegExp(r'[\\/]')).last;
 
 String displayName(String path) {
   final n = fileName(path);
