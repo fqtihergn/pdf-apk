@@ -18,7 +18,6 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.29.3
 
       - name: Android klasorunu olustur
         run: flutter create --org com.kuzi --project-name pdf_not --platforms android .
@@ -35,3 +34,31 @@ jobs:
         with:
           name: PDF-Not-APK
           path: build/app/outputs/flutter-apk/app-release.apk
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Windows klasorunu olustur
+        run: flutter create --org com.kuzi --project-name pdf_not --platforms windows .
+
+      - name: Pencere adini ayarla
+        run: sed -i 's/L"pdf_not"/L"PDF Not"/' windows/runner/main.cpp
+
+      - run: flutter pub get
+
+      - name: Windows surumunu derle
+        run: flutter build windows --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PDF-Not-Windows
+          path: build/windows/x64/runner/Release/
