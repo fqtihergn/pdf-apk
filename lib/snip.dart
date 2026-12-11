@@ -1,5 +1,13 @@
 import 'dart:ffi'
-    show DynamicLibrary, Int32, IntPtr, Pointer, Uint32, Uint8, Uint8Pointer;
+    show
+        DynamicLibrary,
+        DynamicLibraryExtension,
+        Int32,
+        IntPtr,
+        Pointer,
+        Uint32,
+        Uint8,
+        Uint8Pointer;
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
