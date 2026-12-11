@@ -1,7 +1,7 @@
 name: pdf_not
 description: PDF okuyup ustune kalemle not alma uygulamasi
 publish_to: 'none'
-version: 1.0.0+1
+version: 4.1.0+5
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -13,7 +13,10 @@ dependencies:
   file_picker: '>=8.0.0 <11.0.0'
   path_provider: ^2.1.0
   wakelock_plus: ^1.2.0
-  window_manager: '>=0.3.0 <1.0.0'
+  # Yazi cikarma (arama, kopyalama, akilli fosforlu). Saf Dart.
+  syncfusion_flutter_pdf: '>=26.0.0'
+  # Notlu PDF disa aktarma. Saf Dart.
+  pdf: '>=3.10.0 <4.0.0'
 
 flutter:
   uses-material-design: true

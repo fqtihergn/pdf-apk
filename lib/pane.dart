@@ -11,6 +11,7 @@ import 'package:pdfx/pdfx.dart';
 import 'ink.dart';
 import 'session.dart';
 import 'settings.dart';
+import 'textindex.dart';
 import 'tools.dart';
 
 // ------------------------------------------------------------ sabitler
@@ -177,6 +178,7 @@ class PdfPane extends StatefulWidget {
     required this.tools,
     required this.onActivate,
     required this.onChanged,
+    this.onTouch,
     this.initialPage,
   });
 
@@ -184,6 +186,9 @@ class PdfPane extends StatefulWidget {
   final ToolState tools;
   final VoidCallback onActivate;
   final VoidCallback onChanged;
+
+  /// Sayfaya her dokunuldugunda (menuleri gizlemek icin).
+  final VoidCallback? onTouch;
   final int? initialPage;
 
   @override
@@ -269,6 +274,27 @@ class PdfPaneState extends State<PdfPane> {
   Offset _dragStartOff = Offset.zero;
   double _dragStartScale = 1;
 
+  // Yazi dizini (arama / secim / akilli fosforlu)
+  TextIndex? _tidx;
+  bool textLoading = true;
+  final Map<int, List<Rect>> _wordRects = {};
+
+  // Arama
+  String searchQuery = '';
+  List<SearchHit> hits = [];
+  int hitPos = -1;
+  final Map<int, List<int>> _hitsOnPage = {};
+
+  // Metin secimi
+  int _tsPage = -1;
+  int _tsA = -1;
+  int _tsB = -1;
+
+  // Yazi kutusu tasima
+  TextBox? _movingText;
+  int _movingKey = 0;
+  double _lastTextSize = 0.03;
+
   ToolState get tools => widget.tools;
   InkDoc get ink => session!.ink;
   bool get ready => _doc != null && session != null;
@@ -315,6 +341,8 @@ class PdfPaneState extends State<PdfPane> {
     if (tools.tool != _seenTool) {
       _commitDots();
       if (_seenTool == Tool.lasso) _commitSelection();
+      if (_seenTool == Tool.select) clearTextSel();
+      _movingText = null;
       _pointers.clear();
       _multi = false;
       _live = null;
@@ -360,9 +388,23 @@ class PdfPaneState extends State<PdfPane> {
             .clamp(0, math.max(0, sizes.length - 1));
       });
       widget.onChanged();
+      _loadText();
     } catch (e) {
       if (mounted) setState(() => _error = 'PDF açılamadı:\n$e');
     }
+  }
+
+  Future<void> _loadText() async {
+    final nf = session!.notesFile;
+    final cache = File('${nf.parent.parent.path}/text/${nf.uri.pathSegments.last}');
+    final idx = await TextIndex.build(widget.file, cache);
+    if (!mounted) return;
+    setState(() {
+      _tidx = idx;
+      textLoading = false;
+      _wordRects.clear();
+    });
+    widget.onChanged();
   }
 
   Size _pageSize(int i) {
@@ -587,6 +629,7 @@ class PdfPaneState extends State<PdfPane> {
 
   void _onDown(PointerDownEvent e) {
     widget.onActivate();
+    widget.onTouch?.call();
     if (_items.isEmpty) return;
     _activePointers++;
 
@@ -607,7 +650,7 @@ class PdfPaneState extends State<PdfPane> {
       _tapCount = 0;
     }
 
-    if (!tools.drawing || tools.tool == Tool.mark) return;
+    if (!tools.drawing || tools.tapOnly) return;
     _pointers[e.pointer] = e.localPosition;
     if (_pointers.length == 1 && !_multi) {
       _beginDraw(e.localPosition);
@@ -659,7 +702,11 @@ class PdfPaneState extends State<PdfPane> {
       _placeMark(e.localPosition);
       return;
     }
-    if (isTap && tools.tool != Tool.lasso) {
+    if (isTap && tools.tool == Tool.textBox) {
+      _tapTextBox(e.localPosition);
+      return;
+    }
+    if (isTap && tools.tool != Tool.lasso && tools.tool != Tool.select) {
       _registerTap(e.localPosition);
     } else if (_tapCount > 0 && _activePointers == 0) {
       _tapCount = 0;
@@ -718,6 +765,10 @@ class PdfPaneState extends State<PdfPane> {
       _beginLasso(scene);
       return;
     }
+    if (t == Tool.select) {
+      _beginTextSel(scene);
+      return;
+    }
     final idx = _itemAt(scene);
     if (idx == null) return;
     final it = _items[idx];
@@ -754,6 +805,10 @@ class PdfPaneState extends State<PdfPane> {
     }
     if (t == Tool.lasso) {
       _moveLasso(scene);
+      return;
+    }
+    if (t == Tool.select) {
+      _moveTextSel(scene);
       return;
     }
     final s = _live;
@@ -840,6 +895,10 @@ class PdfPaneState extends State<PdfPane> {
       _endLasso();
       return;
     }
+    if (t == Tool.select) {
+      _endTextSel();
+      return;
+    }
     final s = _live;
     if (s == null) return;
     _live = null;
@@ -851,6 +910,16 @@ class PdfPaneState extends State<PdfPane> {
       });
       _liveTick.value++;
       return;
+    }
+    if (t == Tool.highlighter && settings.smartHl && _liveKey >= 0) {
+      final snapped = _smartHighlight(s, _liveKey);
+      if (snapped != null) {
+        ink.addStrokes(_liveKey, snapped);
+        tools.recent.addAll(snapped);
+        session!.changed();
+        _liveTick.value++;
+        return;
+      }
     }
     ink.addStroke(_liveKey, s);
     tools.recent.add(s);
@@ -893,6 +962,9 @@ class PdfPaneState extends State<PdfPane> {
       _lassoPts = [];
       _drag = '';
       _liveTick.value++;
+    }
+    if (_drag == 'text') {
+      _drag = '';
     }
   }
 
@@ -1224,6 +1296,15 @@ class PdfPaneState extends State<PdfPane> {
   }
 
   void rotatePage(int p) {
+    _commitDots();
+    _commitSelection();
+    clearTextSel();
+    // Yazilar, isaretler ve yazi kutulari sayfayla birlikte donsun.
+    final map = ink.rotateContent(p, pageAspect(p));
+    map.forEach((o, n) {
+      if (tools.recent.contains(o)) tools.recent.add(n);
+    });
+    _wordRects.remove(p);
     ink.rotation[p] = (rotationOf(p) + 1) % 4;
     _layoutDirty = true;
     _pendingJump = p;
@@ -1236,6 +1317,443 @@ class PdfPaneState extends State<PdfPane> {
       cols = c;
       _layoutDirty = true;
     });
+  }
+
+  // ------------------------------------------------------------ yazi dizini
+
+  bool get hasTextIndex => _tidx != null && _tidx!.hasText;
+
+  PageText? _pageText(int page) {
+    final t = _tidx;
+    if (t == null || page < 0 || page >= t.pages.length || page >= _base.length) {
+      return null;
+    }
+    final pt = t.pages[page];
+    if (pt == null || pt.words.isEmpty) return null;
+    final ba = _base[page].width / _base[page].height;
+    if ((pt.aspect - ba).abs() > 0.03 * ba) return null;
+    return pt;
+  }
+
+  /// Sayfadaki kelimelerin, gorunen (donmus) sayfaya gore normalize kutulari.
+  List<Rect> _rects(int page) {
+    return _wordRects.putIfAbsent(page, () {
+      final pt = _pageText(page);
+      if (pt == null) return const <Rect>[];
+      final turns = rotationOf(page);
+      return [for (final w in pt.words) rotateRectNorm(w.rect, pt.aspect, turns)];
+    });
+  }
+
+  int _nearestWord(int page, Offset n, {double? maxDist}) {
+    final rs = _rects(page);
+    var best = -1;
+    var bd = double.infinity;
+    for (var i = 0; i < rs.length; i++) {
+      final r = rs[i];
+      final dx = n.dx < r.left ? r.left - n.dx : (n.dx > r.right ? n.dx - r.right : 0.0);
+      final dy = n.dy < r.top ? r.top - n.dy : (n.dy > r.bottom ? n.dy - r.bottom : 0.0);
+      final d = math.sqrt(dx * dx + dy * dy);
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    }
+    if (maxDist != null && bd > maxDist) return -1;
+    return best;
+  }
+
+  void _scrollToY(double y) {
+    final s = _scale;
+    final tx = _tc.value.storage[12];
+    _tc.value = _matrix(s, Offset(tx, -(y * s - _viewport.height / 3)));
+    _onTransform();
+  }
+
+  // ------------------------------------------------------------------ arama
+
+  void runSearch(String q) {
+    searchQuery = q;
+    hits = [];
+    hitPos = -1;
+    _hitsOnPage.clear();
+    final t = _tidx;
+    if (t != null && q.trim().isNotEmpty) {
+      hits = t.search(q, (p) => _pageText(p) != null);
+      for (var i = 0; i < hits.length; i++) {
+        _hitsOnPage.putIfAbsent(hits[i].page, () => []).add(i);
+      }
+      if (hits.isNotEmpty) {
+        hitPos = 0;
+        _goToHit();
+      }
+    }
+    setState(() {});
+    widget.onChanged();
+  }
+
+  void stepHit(int d) {
+    if (hits.isEmpty) return;
+    hitPos = (hitPos + d) % hits.length;
+    if (hitPos < 0) hitPos += hits.length;
+    _goToHit();
+    setState(() {});
+    widget.onChanged();
+  }
+
+  void _goToHit() {
+    if (hitPos < 0 || hitPos >= hits.length) return;
+    final h = hits[hitPos];
+    final idx = _pageItem[h.page];
+    if (idx == null) return;
+    final rs = _rects(h.page);
+    if (h.first >= rs.length) return;
+    final it = _items[idx];
+    _scrollToY(it.rect.top + rs[h.first].top * it.rect.width);
+  }
+
+  void clearSearch() {
+    searchQuery = '';
+    hits = [];
+    hitPos = -1;
+    _hitsOnPage.clear();
+    if (mounted) setState(() {});
+    widget.onChanged();
+  }
+
+  // ----------------------------------------------------------- metin secimi
+
+  bool get hasTextSel => _tsPage >= 0 && _tsA >= 0 && _tsB >= 0;
+
+  List<int> get _tsRange {
+    final a = math.min(_tsA, _tsB), b = math.max(_tsA, _tsB);
+    return [for (var i = a; i <= b; i++) i];
+  }
+
+  List<Rect> _tsRects() {
+    if (!hasTextSel) return const [];
+    final rs = _rects(_tsPage);
+    return [
+      for (final i in _tsRange)
+        if (i < rs.length) rs[i]
+    ];
+  }
+
+  void clearTextSel() {
+    final had = hasTextSel;
+    _tsPage = -1;
+    _tsA = -1;
+    _tsB = -1;
+    _liveTick.value++;
+    if (had && mounted) widget.onChanged();
+  }
+
+  void _beginTextSel(Offset scene) {
+    final wasSel = hasTextSel;
+    _tsPage = -1;
+    _tsA = -1;
+    _tsB = -1;
+    final idx = _itemAt(scene);
+    if (idx == null) {
+      _liveTick.value++;
+      if (wasSel) widget.onChanged();
+      return;
+    }
+    final it = _items[idx];
+    if (it.scratch) return;
+    if (textLoading) {
+      tools.say('Metin hazırlanıyor…');
+      return;
+    }
+    if (_rects(it.page).isEmpty) {
+      tools.say('Bu sayfada seçilebilir yazı yok');
+      return;
+    }
+    final n = _normIn(scene, it);
+    final w = _nearestWord(it.page, n, maxDist: 0.06);
+    if (w < 0) {
+      _liveTick.value++;
+      if (wasSel) widget.onChanged();
+      return;
+    }
+    _tsPage = it.page;
+    _tsA = w;
+    _tsB = w;
+    _drag = 'text';
+    _liveTick.value++;
+  }
+
+  void _moveTextSel(Offset scene) {
+    if (_drag != 'text' || _tsPage < 0) return;
+    final it = _itemForKey(_tsPage);
+    if (it == null) return;
+    final b = _nearestWord(_tsPage, _normIn(scene, it));
+    if (b >= 0 && b != _tsB) {
+      _tsB = b;
+      _liveTick.value++;
+    }
+  }
+
+  void _endTextSel() {
+    _drag = '';
+    _liveTick.value++;
+    widget.onChanged();
+  }
+
+  String textSelString() {
+    final pt = _pageText(_tsPage);
+    if (pt == null) return '';
+    final b = StringBuffer();
+    var lastLine = -1;
+    for (final i in _tsRange) {
+      if (i >= pt.words.length) continue;
+      final w = pt.words[i];
+      if (lastLine >= 0) b.write(w.line != lastLine ? '\n' : ' ');
+      b.write(w.text);
+      lastLine = w.line;
+    }
+    return b.toString();
+  }
+
+  Future<void> copyTextSel() async {
+    final t = textSelString();
+    if (t.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: t));
+    tools.say('Kopyalandı');
+  }
+
+  void highlightTextSel() {
+    if (!hasTextSel) return;
+    final page = _tsPage;
+    final strokes = _bandStrokes(_tsRange, page, settings.hlColor);
+    if (strokes.isEmpty) return;
+    ink.addStrokes(page, strokes);
+    tools.recent.addAll(strokes);
+    clearTextSel();
+    session!.changed();
+    tools.say('Vurgulandı');
+  }
+
+  // --------------------------------------------------------- akilli fosforlu
+
+  /// Verilen kelimeleri satir satir tek bir fosforlu seride toplar.
+  List<Stroke> _bandStrokes(List<int> words, int page, int color) {
+    final pt = _pageText(page);
+    final rs = _rects(page);
+    if (pt == null || rs.isEmpty) return const [];
+    final vertical = rotationOf(page).isOdd;
+    final byLine = <int, List<int>>{};
+    for (final i in words) {
+      if (i < 0 || i >= rs.length) continue;
+      byLine.putIfAbsent(pt.words[i].line, () => []).add(i);
+    }
+    final out = <Stroke>[];
+    for (final e in byLine.entries) {
+      var l = double.infinity, r = -double.infinity;
+      var t = double.infinity, b = -double.infinity;
+      for (final i in e.value) {
+        final q = rs[i];
+        l = math.min(l, q.left);
+        r = math.max(r, q.right);
+        t = math.min(t, q.top);
+        b = math.max(b, q.bottom);
+      }
+      final Offset p1, p2;
+      final double thick;
+      if (!vertical) {
+        thick = (b - t) * 1.1;
+        final cy = (t + b) / 2;
+        var x1 = l + thick / 2, x2 = r - thick / 2;
+        if (x2 < x1) {
+          final c = (l + r) / 2;
+          x1 = c - 0.0005;
+          x2 = c + 0.0005;
+        }
+        p1 = Offset(x1, cy);
+        p2 = Offset(x2, cy);
+      } else {
+        thick = (r - l) * 1.1;
+        final cx = (l + r) / 2;
+        var y1 = t + thick / 2, y2 = b - thick / 2;
+        if (y2 < y1) {
+          final c = (t + b) / 2;
+          y1 = c - 0.0005;
+          y2 = c + 0.0005;
+        }
+        p1 = Offset(cx, y1);
+        p2 = Offset(cx, y2);
+      }
+      out.add(Stroke(color: color, width: thick, highlighter: true, points: [p1, p2]));
+    }
+    return out;
+  }
+
+  /// Fosforlu cizgi yazinin uzerinden gectiyse kelimelere oturtur.
+  List<Stroke>? _smartHighlight(Stroke s, int page) {
+    final rs = _rects(page);
+    if (rs.isEmpty) return null;
+    final pts = <Offset>[];
+    for (var i = 0; i < s.points.length; i++) {
+      pts.add(s.points[i]);
+      if (i > 0) {
+        final a = s.points[i - 1], b = s.points[i];
+        final n = ((b - a).distance / 0.004).floor();
+        for (var k = 1; k <= n; k++) {
+          final t = k / (n + 1);
+          pts.add(Offset(a.dx + (b.dx - a.dx) * t, a.dy + (b.dy - a.dy) * t));
+        }
+      }
+    }
+    final hit = <int>[];
+    for (var i = 0; i < rs.length; i++) {
+      final r = rs[i];
+      final tol = math.min(s.width / 2, math.min(r.height, r.width) * 0.5);
+      final box = Rect.fromLTRB(r.left - 0.002, r.top - tol, r.right + 0.002, r.bottom + tol);
+      if (pts.any(box.contains)) hit.add(i);
+    }
+    if (hit.isEmpty) return null;
+    final res = _bandStrokes(hit, page, s.color);
+    return res.isEmpty ? null : res;
+  }
+
+  // -------------------------------------------------------------- yazi kutusu
+
+  Future<void> _tapTextBox(Offset pos) async {
+    final scene = _tc.toScene(pos);
+    final idx = _itemAt(scene);
+    if (idx == null) return;
+    final it = _items[idx];
+    final n = _normIn(scene, it);
+    if (_onButton(it, n)) return;
+    final mv = _movingText;
+    if (mv != null) {
+      ink.boxes(_movingKey).remove(mv);
+      mv.pos = n;
+      ink.boxes(it.key).add(mv);
+      _movingText = null;
+      session!.changed();
+      return;
+    }
+    final list = ink.boxes(it.key);
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (list[i].text.isEmpty) continue;
+      if (textBoxRect(list[i], it.rect.width).inflate(0.01).contains(n)) {
+        await _editTextBox(it, list[i], false);
+        return;
+      }
+    }
+    final tb = TextBox(n, '',
+        color: settings.pens[tools.penSlot].color, size: _lastTextSize);
+    await _editTextBox(it, tb, true);
+  }
+
+  Future<void> _editTextBox(_Item it, TextBox tb, bool isNew) async {
+    final ctrl = TextEditingController(text: tb.text);
+    var size = tb.size;
+    var color = tb.color;
+    const sizes = <double>[0.02, 0.03, 0.045];
+    const names = <String>['Küçük', 'Orta', 'Büyük'];
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(isNew ? 'Yazı kutusu' : 'Yazıyı düzenle'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  minLines: 2,
+                  maxLines: 6,
+                  keyboardType: TextInputType.multiline,
+                  decoration: const InputDecoration(hintText: 'Yaz…'),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (var i = 0; i < 3; i++)
+                      ChoiceChip(
+                        label: Text(names[i]),
+                        selected: (size - sizes[i]).abs() < 0.001,
+                        onSelected: (_) => setD(() => size = sizes[i]),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    for (final c in penColors)
+                      GestureDetector(
+                        onTap: () => setD(() => color = c),
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: Color(c),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: c == color
+                                  ? const Color(0xFF3B6EA8)
+                                  : Colors.black12,
+                              width: c == color ? 3 : 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            if (!isNew)
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'delete'),
+                  child: const Text('Sil')),
+            if (!isNew)
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'move'),
+                  child: const Text('Taşı')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Vazgeç')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, 'ok'),
+                child: const Text('Tamam')),
+          ],
+        ),
+      ),
+    );
+    if (res == null || !mounted) return;
+    final list = ink.boxes(it.key);
+    if (res == 'delete') {
+      list.remove(tb);
+      session!.changed();
+      return;
+    }
+    final text = ctrl.text.trim();
+    if (text.isEmpty) {
+      list.remove(tb);
+      session!.changed();
+      return;
+    }
+    tb.text = text;
+    tb.size = size;
+    tb.color = color;
+    _lastTextSize = size;
+    if (isNew) list.add(tb);
+    if (res == 'move') {
+      _movingText = tb;
+      _movingKey = it.key;
+      tools.say('Yeni yere dokun');
+    }
+    session!.changed();
   }
 
   // ---------------------------------------------------------------- arayuz
@@ -1276,8 +1794,8 @@ class PdfPaneState extends State<PdfPane> {
               constrained: false,
               minScale: 1,
               maxScale: maxScale,
-              panEnabled: !drawing || tools.tool == Tool.mark,
-              scaleEnabled: (!drawing || tools.tool == Tool.mark) && !isDesktop,
+              panEnabled: !drawing || tools.tapOnly,
+              scaleEnabled: (!drawing || tools.tapOnly) && !isDesktop,
               boundaryMargin: EdgeInsets.zero,
               child: SizedBox(
                 width: _layoutW,
@@ -1342,10 +1860,26 @@ class PdfPaneState extends State<PdfPane> {
               ),
             ));
     }
+    final hp = _hitsOnPage[it.page];
+    if (!it.scratch && hp != null && hp.isNotEmpty) {
+      final rs = _rects(it.page);
+      final normal = <Rect>[], current = <Rect>[];
+      for (final hi in hp) {
+        final h = hits[hi];
+        for (var k = h.first; k <= h.last && k < rs.length; k++) {
+          (hi == hitPos ? current : normal).add(rs[k]);
+        }
+      }
+      children.add(IgnorePointer(
+        child: CustomPaint(painter: _HitPainter(normal, current)),
+      ));
+    }
     if (!tools.hideInk) {
       children.add(CustomPaint(
         painter: PageInkPainter(ink.page(it.key), session!.rev,
-            exclude: _selKey == it.key ? _sel : null),
+            exclude: _selKey == it.key ? _sel : null,
+            texts: ink.texts[it.key] ?? const <TextBox>[],
+            outline: tools.tool == Tool.textBox),
       ));
       final ms = _markSize * w;
       for (final m in ink.markers[it.key] ?? const <Marker>[]) {
@@ -1452,6 +1986,20 @@ class _LivePainter extends CustomPainter {
         });
       }
     }
+    if (st.hasTextSel) {
+      final it = st._itemForKey(st._tsPage);
+      if (it != null) {
+        final rects = st._tsRects();
+        _inItem(canvas, it, (c, w) {
+          final paint = Paint()..color = const Color(0x553B6EA8);
+          for (final r in rects) {
+            c.drawRect(
+                Rect.fromLTRB(r.left * w, r.top * w, r.right * w, r.bottom * w),
+                paint);
+          }
+        });
+      }
+    }
     if (st.hasSelection) {
       final it = st._itemForKey(st._selKey!);
       if (it != null) {
@@ -1485,4 +2033,29 @@ class _LivePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_LivePainter old) => true;
+}
+
+/// Arama sonuclarini boyar.
+class _HitPainter extends CustomPainter {
+  _HitPainter(this.normal, this.current);
+  final List<Rect> normal;
+  final List<Rect> current;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final a = Paint()..color = const Color(0x77FFEB3B);
+    final b = Paint()..color = const Color(0x99FF9800);
+    for (final r in normal) {
+      canvas.drawRect(
+          Rect.fromLTRB(r.left * w, r.top * w, r.right * w, r.bottom * w), a);
+    }
+    for (final r in current) {
+      canvas.drawRect(
+          Rect.fromLTRB(r.left * w, r.top * w, r.right * w, r.bottom * w), b);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_HitPainter old) => true;
 }

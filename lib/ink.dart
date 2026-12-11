@@ -105,6 +105,53 @@ class Marker {
   int type;
 }
 
+/// Yazi kutusu. Konum ve boyut sayfa genisligine gore normalize edilir.
+class TextBox {
+  TextBox(this.pos, this.text, {this.color = 0xFF111111, this.size = 0.03});
+  Offset pos; // sol ust
+  String text;
+  int color;
+  double size; // yazi boyu / sayfa genisligi
+}
+
+TextPainter _textPainter(TextBox t, double w) {
+  return TextPainter(
+    text: TextSpan(
+      text: t.text,
+      style: TextStyle(fontSize: t.size * w, height: 1.2, color: Color(t.color)),
+    ),
+    textDirection: TextDirection.ltr,
+    textWidthBasis: TextWidthBasis.longestLine,
+  )..layout(maxWidth: math.max(10.0, (1 - t.pos.dx - 0.02) * w));
+}
+
+/// Yazi kutusunun (normalize) dikdortgeni. [w] = sayfanin piksel genisligi.
+Rect textBoxRect(TextBox t, double w) {
+  final tp = _textPainter(t, w);
+  return Rect.fromLTWH(t.pos.dx, t.pos.dy, tp.width / w, tp.height / w);
+}
+
+void paintTextBox(Canvas canvas, TextBox t, double w) {
+  if (t.text.isEmpty) return;
+  _textPainter(t, w).paint(canvas, t.pos * w);
+}
+
+/// Normalize noktayi, sayfa saat yonunde 90 derece donunce nereye gider.
+/// [a] = donmeden onceki sayfa genisligi / yuksekligi.
+Offset rotateNorm(Offset p, double a) => Offset(1 - p.dy * a, p.dx * a);
+
+/// Normalize dikdortgeni [turns] kere saat yonunde dondurur.
+Rect rotateRectNorm(Rect r, double a0, int turns) {
+  var tl = r.topLeft, br = r.bottomRight;
+  var a = a0;
+  for (var i = 0; i < turns % 4; i++) {
+    tl = rotateNorm(tl, a);
+    br = rotateNorm(br, a);
+    a = 1 / a;
+  }
+  return Rect.fromPoints(tl, br);
+}
+
 /// Sayfa i'nin karalama sayfasinin not anahtari.
 int scratchKey(int page) => -(page + 1);
 
@@ -121,10 +168,12 @@ class InkDoc {
   final Set<int> bookmarks = {};
   final Map<int, List<Marker>> markers = {};
   final Map<int, int> rotation = {};
+  final Map<int, List<TextBox>> texts = {};
   final Set<int> openScratch = {};
   int lastPage = 0;
 
   List<Marker> marks(int key) => markers.putIfAbsent(key, () => <Marker>[]);
+  List<TextBox> boxes(int key) => texts.putIfAbsent(key, () => <TextBox>[]);
 
   bool hasScratchInk(int page) =>
       (pages[scratchKey(page)]?.isNotEmpty ?? false) ||
@@ -133,6 +182,7 @@ class InkDoc {
   bool hasNotes(int page) =>
       (pages[page]?.isNotEmpty ?? false) ||
       (markers[page]?.isNotEmpty ?? false) ||
+      (texts[page]?.isNotEmpty ?? false) ||
       hasScratchInk(page);
   final List<InkAction> _undo = [];
   final List<InkAction> _redo = [];
@@ -162,6 +212,48 @@ class InkDoc {
     snap(before, p);
     page(p).add(s);
     commit(before);
+  }
+
+  /// Birden fazla cizgiyi tek geri al adimi olarak ekler.
+  void addStrokes(int p, List<Stroke> list) {
+    if (list.isEmpty) return;
+    final before = <int, List<Stroke>>{};
+    snap(before, p);
+    page(p).addAll(list);
+    commit(before);
+  }
+
+  /// Sayfa saat yonunde 90 derece dondu: cizgi, isaret ve yazi kutulari da
+  /// donsun. [a] = donmeden onceki sayfa genisligi / yuksekligi. Eski cizgi ->
+  /// yeni cizgi eslesmesini dondurur. Bu sayfaya ait geri al kayitlari silinir
+  /// (eski koordinatlarda olduklari icin).
+  Map<Stroke, Stroke> rotateContent(int p, double a) {
+    final map = Map<Stroke, Stroke>.identity();
+    final list = pages[p];
+    if (list != null) {
+      final out = <Stroke>[];
+      for (final s in list) {
+        final n = Stroke(
+          color: s.color,
+          width: s.width * a,
+          highlighter: s.highlighter,
+          points: [for (final q in s.points) rotateNorm(q, a)],
+        );
+        map[s] = n;
+        out.add(n);
+      }
+      pages[p] = out;
+    }
+    for (final m in markers[p] ?? const <Marker>[]) {
+      m.pos = rotateNorm(m.pos, a);
+    }
+    for (final t in texts[p] ?? const <TextBox>[]) {
+      t.pos = rotateNorm(t.pos, a);
+      t.size = t.size * a;
+    }
+    _undo.removeWhere((x) => x.before.containsKey(p));
+    _redo.removeWhere((x) => x.before.containsKey(p));
+    return map;
   }
 
   void clearPage(int p) {
@@ -236,7 +328,7 @@ class InkDoc {
       if (v.isNotEmpty) pj['$k'] = v.map((s) => s.toJson()).toList();
     });
     return {
-      'version': 1,
+      'version': 2,
       'lastPage': lastPage,
       'bookmarks': bookmarks.toList()..sort(),
       'scratch': openScratch.toList(),
@@ -248,6 +340,17 @@ class InkDoc {
                     double.parse(m.pos.dx.toStringAsFixed(4)),
                     double.parse(m.pos.dy.toStringAsFixed(4)),
                     m.type
+                  ])
+              .toList())),
+      'texts': texts.map((k, v) => MapEntry(
+          '$k',
+          v
+              .map((t) => [
+                    double.parse(t.pos.dx.toStringAsFixed(5)),
+                    double.parse(t.pos.dy.toStringAsFixed(5)),
+                    double.parse(t.size.toStringAsFixed(5)),
+                    t.color,
+                    t.text
                   ])
               .toList())),
       'pages': pj,
@@ -285,6 +388,19 @@ class InkDoc {
           return Marker(
               Offset((l[0] as num).toDouble(), (l[1] as num).toDouble()),
               (l[2] as num).toInt());
+        }).toList();
+      });
+      final tj = (j['texts'] as Map<String, dynamic>?) ?? {};
+      tj.forEach((k, v) {
+        final i = int.tryParse(k);
+        if (i == null) return;
+        doc.texts[i] = (v as List).map((e) {
+          final l = e as List;
+          return TextBox(
+              Offset((l[0] as num).toDouble(), (l[1] as num).toDouble()),
+              l[4] as String,
+              size: (l[2] as num).toDouble(),
+              color: (l[3] as num).toInt());
         }).toList();
       });
       final pj = (j['pages'] as Map<String, dynamic>?) ?? {};
@@ -342,10 +458,13 @@ void paintStroke(Canvas canvas, Stroke s, double scale) {
 
 /// Bir sayfanin kayitli cizgilerini cizer.
 class PageInkPainter extends CustomPainter {
-  PageInkPainter(this.strokes, this.revision, {this.exclude});
+  PageInkPainter(this.strokes, this.revision,
+      {this.exclude, this.texts = const [], this.outline = false});
   final List<Stroke> strokes;
   final int revision;
   final Set<Stroke>? exclude;
+  final List<TextBox> texts;
+  final bool outline;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -355,11 +474,25 @@ class PageInkPainter extends CustomPainter {
       if (ex != null && ex.contains(s)) continue;
       paintStroke(canvas, s, size.width);
     }
+    for (final t in texts) {
+      paintTextBox(canvas, t, size.width);
+      if (outline && t.text.isNotEmpty) {
+        final r = textBoxRect(t, size.width);
+        canvas.drawRect(
+            Rect.fromLTRB(r.left * size.width, r.top * size.width,
+                r.right * size.width, r.bottom * size.width),
+            Paint()
+              ..color = const Color(0x663B6EA8)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1);
+      }
+    }
   }
 
   @override
   bool shouldRepaint(PageInkPainter old) =>
       old.revision != revision ||
+      old.outline != outline ||
       !identical(old.strokes, strokes) ||
       !identical(old.exclude, exclude);
 }

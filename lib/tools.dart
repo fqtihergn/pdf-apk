@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import 'ink.dart';
 
-enum Tool { hand, pen, highlighter, eraser, lasso, mark }
+enum Tool { hand, pen, highlighter, eraser, lasso, mark, textBox, select }
 
 /// Tum panellerin paylastigi arac durumu.
 class ToolState extends ChangeNotifier {
@@ -20,6 +20,9 @@ class ToolState extends ChangeNotifier {
   void Function(String msg)? toast;
 
   bool get drawing => tool != Tool.hand;
+
+  /// Sadece dokunmayla calisan araclar (kaydirma acik kalir).
+  bool get tapOnly => tool == Tool.mark || tool == Tool.textBox;
 
   void setTool(Tool t) {
     if (tool == Tool.hand && t != Tool.hand) recent.clear();

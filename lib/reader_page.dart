@@ -3,13 +3,17 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show FontFeature;
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
-import 'package:window_manager/window_manager.dart';
 
+import 'exporter.dart';
+import 'floating.dart';
+import 'ontop.dart';
 import 'pane.dart';
 import 'settings.dart';
+import 'snip.dart';
 import 'storage.dart';
 import 'tools.dart';
 
@@ -38,6 +42,18 @@ class _ReaderPageState extends State<ReaderPage> {
   bool _clean = false;
   bool _rotLocked = false;
   bool _onTop = false;
+  bool _searching = false;
+  final TextEditingController _searchCtl = TextEditingController();
+
+  // Ust / alt cubuk otomatik gizleme
+  bool _barsVisible = true;
+  Timer? _hideTimer;
+
+  // Ekran alintisi
+  final GlobalKey _captureKey = GlobalKey();
+  bool _snipping = false;
+  Offset? _snipStart;
+  Rect? _snipRect;
 
   // Odak
   Rect? _focus;
@@ -56,18 +72,21 @@ class _ReaderPageState extends State<ReaderPage> {
     tools.toast = _toast;
     tools.addListener(_onTools);
     WakelockPlus.enable().catchError((_) {});
+    _scheduleHide();
   }
 
   @override
   void dispose() {
     tools.removeListener(_onTools);
     _swTimer?.cancel();
+    _hideTimer?.cancel();
+    _searchCtl.dispose();
     WakelockPlus.disable().catchError((_) {});
     if (!isDesktop) {
       SystemChrome.setPreferredOrientations(const []);
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     } else if (_onTop) {
-      windowManager.setAlwaysOnTop(false).catchError((_) {});
+      setAlwaysOnTop(false);
     }
     super.dispose();
   }
@@ -92,6 +111,159 @@ class _ReaderPageState extends State<ReaderPage> {
       ));
   }
 
+  // ------------------------------------------------- otomatik gizlenen cubuklar
+
+  bool get _autoBars => settings.autoHideBars && !_clean;
+
+  bool get _showBars =>
+      !_clean && (!settings.autoHideBars || _barsVisible || _searching);
+
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    if (!settings.autoHideBars || _clean) return;
+    _hideTimer = Timer(const Duration(seconds: 4), () {
+      if (!mounted || _searching || _clean) return;
+      _setBars(false);
+    });
+  }
+
+  void _setBars(bool v) {
+    if (_barsVisible != v) {
+      setState(() => _barsVisible = v);
+      if (!isDesktop && settings.autoHideBars && !_clean) {
+        SystemChrome.setEnabledSystemUIMode(
+            v ? SystemUiMode.edgeToEdge : SystemUiMode.immersiveSticky);
+      }
+    }
+    if (v) {
+      _scheduleHide();
+    } else {
+      _hideTimer?.cancel();
+    }
+  }
+
+  /// Sayfaya dokunuldu: cubuklar aciksa kapat.
+  void _onPaneTouch() {
+    if (_snipping || !_autoBars || _searching) return;
+    if (_barsVisible) _setBars(false);
+  }
+
+  void _toggleAutoHide() {
+    settings.autoHideBars = !settings.autoHideBars;
+    settings.save();
+    _hideTimer?.cancel();
+    setState(() => _barsVisible = true);
+    if (!isDesktop && !_clean) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    if (settings.autoHideBars) _scheduleHide();
+    _toast(settings.autoHideBars ? 'Menüler otomatik gizlenir' : 'Menüler hep açık');
+  }
+
+  void _toggleFloat() {
+    setState(() => settings.floatTools = !settings.floatTools);
+    settings.save();
+    _toast(settings.floatTools ? 'Yüzen araçlar açık' : 'Yüzen araçlar kapalı');
+  }
+
+  // ------------------------------------------------------------ ekran alintisi
+
+  void _startSnip() {
+    if (_snipping) return;
+    _pane?.commitSelection();
+    _pane?.clearTextSel();
+    if (_autoBars) _setBars(false);
+    setState(() {
+      _snipping = true;
+      _snipStart = null;
+      _snipRect = null;
+    });
+  }
+
+  void _cancelSnip() {
+    if (!_snipping) return;
+    setState(() {
+      _snipping = false;
+      _snipStart = null;
+      _snipRect = null;
+    });
+  }
+
+  Future<void> _finishSnip() async {
+    final r = _snipRect;
+    _snipStart = null;
+    if (r == null || r.width < 16 || r.height < 16) {
+      setState(() => _snipRect = null);
+      _toast('Alan çok küçük, tekrar sürükle');
+      return;
+    }
+    setState(() {
+      _snipping = false;
+      _snipRect = null;
+    });
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final ratio = dpr < 2.0 ? 2.0 : (dpr > 3.0 ? 3.0 : dpr);
+    final ok = await snipToClipboard(_captureKey, r, ratio);
+    if (!mounted) return;
+    _toast(ok ? 'Alıntı panoya kopyalandı' : 'Panoya kopyalanamadı');
+  }
+
+  List<Widget> _buildSnipLayer() {
+    return [
+      Positioned.fill(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          dragStartBehavior: DragStartBehavior.down,
+          onPanStart: (d) => setState(() {
+            _snipStart = d.localPosition;
+            _snipRect = Rect.fromPoints(d.localPosition, d.localPosition);
+          }),
+          onPanUpdate: (d) {
+            final s = _snipStart;
+            if (s == null) return;
+            setState(() => _snipRect = Rect.fromPoints(s, d.localPosition));
+          },
+          onPanEnd: (_) => _finishSnip(),
+          onPanCancel: () => setState(() {
+            _snipStart = null;
+            _snipRect = null;
+          }),
+          child: CustomPaint(painter: _SnipPainter(_snipRect)),
+        ),
+      ),
+      Positioned(
+        top: MediaQuery.paddingOf(context).top + 10,
+        left: 0,
+        right: 0,
+        child: Center(
+          child: Material(
+            color: const Color(0xEE212121),
+            borderRadius: BorderRadius.circular(22),
+            child: Padding(
+              padding: const EdgeInsets.only(left: 16),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Flexible(
+                    child: Text('Kopyalanacak alanı sürükleyerek seç',
+                        style: TextStyle(color: Colors.white)),
+                  ),
+                  IconButton(
+                    tooltip: 'Vazgeç',
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: _cancelSnip,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ];
+  }
+
   // ------------------------------------------------------------- araclar
 
   void _selectPen(int slot) {
@@ -110,6 +282,8 @@ class _ReaderPageState extends State<ReaderPage> {
       if (t == Tool.mark) return _openMarkSheet();
     }
     tools.setTool(t);
+    if (t == Tool.textBox) _toast('Dokun: yazı ekle · yazıya dokun: düzenle');
+    if (t == Tool.select) _toast('Yazının üstünden sürükle: seç');
     if (t == Tool.mark && !_markHintShown) {
       _markHintShown = true;
       _toast('Dokun: işaret koy · tekrar dokun: kaldır');
@@ -180,6 +354,18 @@ class _ReaderPageState extends State<ReaderPage> {
                       ),
                   ],
                 ),
+                if (hl)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Akıllı fosforlu'),
+                    subtitle: const Text('Yazının üstünden geçince kelimelere oturur'),
+                    value: settings.smartHl,
+                    onChanged: (v) {
+                      settings.smartHl = v;
+                      settings.save();
+                      setSheet(() {});
+                    },
+                  ),
                 const SizedBox(height: 12),
                 Text('İpucu: Çizip kalemi bir an basılı tutarsan düz çizgi ya da daire olur.',
                     style: Theme.of(ctx).textTheme.bodySmall),
@@ -523,16 +709,24 @@ class _ReaderPageState extends State<ReaderPage> {
 
   void _toggleOnTop() {
     final v = !_onTop;
-    windowManager.setAlwaysOnTop(v).catchError((_) {});
+    setAlwaysOnTop(v);
     setState(() => _onTop = v);
     _toast(v ? 'Pencere hep üstte' : 'Hep üstte kapalı');
   }
 
   void _setClean(bool v) {
-    setState(() => _clean = v);
+    setState(() {
+      _clean = v;
+      if (!v) _barsVisible = true;
+    });
     if (!isDesktop) {
       SystemChrome.setEnabledSystemUIMode(
           v ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
+    }
+    if (v) {
+      _hideTimer?.cancel();
+    } else {
+      _scheduleHide();
     }
   }
 
@@ -629,6 +823,69 @@ class _ReaderPageState extends State<ReaderPage> {
     if (p != null) pane.jumpToPage(p);
   }
 
+  // ------------------------------------------------------------ arama / disa aktar
+
+  void _startSearch() {
+    _hideTimer?.cancel();
+    _setBars(true);
+    setState(() => _searching = true);
+  }
+
+  void _stopSearch() {
+    _searchCtl.clear();
+    _pane?.clearSearch();
+    setState(() => _searching = false);
+    _scheduleHide();
+  }
+
+  Future<void> _export() async {
+    final pane = _pane;
+    if (pane == null || !pane.ready) return;
+    pane.commitSelection();
+    final file = _panes[_active].file;
+    final ink = pane.ink;
+    final progress = ValueNotifier<double>(0);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Notlu PDF hazırlanıyor'),
+        content: ValueListenableBuilder<double>(
+          valueListenable: progress,
+          builder: (_, v, __) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              LinearProgressIndicator(value: v),
+              const SizedBox(height: 12),
+              Text('%${(v * 100).round()}'),
+            ],
+          ),
+        ),
+      ),
+    );
+    Uint8List? bytes;
+    Object? err;
+    try {
+      bytes = await exportAnnotatedPdf(file, ink, (v) => progress.value = v);
+    } catch (e) {
+      err = e;
+    }
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+    progress.dispose();
+    if (bytes == null) {
+      _toast('Hazırlanamadı: $err');
+      return;
+    }
+    try {
+      final path =
+          await saveBytesAs('${displayName(file.path)}_notlu.pdf', bytes);
+      if (path != null) _toast('Kaydedildi');
+    } catch (e) {
+      _toast('Kaydedilemedi: $e');
+    }
+  }
+
   // ---------------------------------------------------------------- arayuz
 
   @override
@@ -650,10 +907,24 @@ class _ReaderPageState extends State<ReaderPage> {
             tools.setTool(Tool.lasso),
         const SingleActivator(LogicalKeyboardKey.digit6): () =>
             tools.setTool(Tool.mark),
+        const SingleActivator(LogicalKeyboardKey.digit7): () =>
+            tools.setTool(Tool.textBox),
+        const SingleActivator(LogicalKeyboardKey.digit8): () =>
+            tools.setTool(Tool.select),
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
+            _startSearch(),
+        const SingleActivator(LogicalKeyboardKey.keyS,
+            control: true, shift: true): _startSnip,
         const SingleActivator(LogicalKeyboardKey.delete): () =>
             _pane?.deleteSelection(),
         const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (_snipping) {
+            _cancelSnip();
+            return;
+          }
           _pane?.commitSelection();
+          _pane?.clearTextSel();
+          if (_searching) _stopSearch();
           _setClean(false);
         },
       },
@@ -680,28 +951,12 @@ class _ReaderPageState extends State<ReaderPage> {
       key: _scaffold,
       backgroundColor: _bgColor,
       drawer: ready ? _SideBar(pane: pane!) : null,
-      appBar: _clean
-          ? null
-          : AppBar(
-              title: Text(displayName(_panes[_active].file.path),
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
-              actions: [
-                if (ready)
-                  TextButton(
-                    onPressed: _goToPageDialog,
-                    child: Text('${pane!.currentPage + 1} / ${pane!.pageCount}'),
-                  ),
-                IconButton(
-                  tooltip: 'Yer imi',
-                  icon: Icon(bookmarked ? Icons.bookmark : Icons.bookmark_border),
-                  onPressed: ready ? pane!.toggleBookmark : null,
-                ),
-                _buildMenu(pane, ready),
-              ],
-            ),
+      appBar: (_clean || _autoBars) ? null : _buildTopBar(pane, ready, bookmarked),
       body: Stack(
         children: [
-          Positioned.fill(child: _buildPanes()),
+          Positioned.fill(
+            child: RepaintBoundary(key: _captureKey, child: _buildPanes()),
+          ),
           if (_focus != null) Positioned.fill(child: _buildFocus()),
           if (_swVisible)
             Positioned(
@@ -745,9 +1000,219 @@ class _ReaderPageState extends State<ReaderPage> {
               bottom: 12,
               child: Center(child: _buildSelectionBar(pane!)),
             ),
+          if (ready && pane!.hasTextSel)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 12,
+              child: Center(child: _buildTextSelBar(pane!)),
+            ),
+          if (_autoBars) ..._buildAutoBars(pane, ready, bookmarked),
+          if (settings.floatTools && !_snipping)
+            FloatingTools(
+              tools: tools,
+              canUndo: ready && pane!.ink.canUndo,
+              canRedo: ready && pane!.ink.canRedo,
+              onPen: _selectPen,
+              onTool: _selectTool,
+              onUndo: () => _pane?.undo(),
+              onRedo: () => _pane?.redo(),
+              onSnip: _startSnip,
+            ),
+          if (_snipping) ..._buildSnipLayer(),
         ],
       ),
-      bottomNavigationBar: _clean ? null : _buildToolbar(pane),
+      bottomNavigationBar:
+          (_clean || _autoBars) ? null : _buildToolbar(pane),
+    );
+  }
+
+  PreferredSizeWidget _buildTopBar(
+      PdfPaneState? pane, bool ready, bool bookmarked) {
+    if (_searching && ready) return _buildSearchBar(pane!);
+    return AppBar(
+      title: Text(displayName(_panes[_active].file.path),
+          maxLines: 1, overflow: TextOverflow.ellipsis),
+      actions: [
+        if (ready)
+          TextButton(
+            onPressed: _goToPageDialog,
+            child: Text('${pane!.currentPage + 1} / ${pane!.pageCount}'),
+          ),
+        IconButton(
+          tooltip: 'Ara',
+          icon: const Icon(Icons.search),
+          onPressed: ready ? _startSearch : null,
+        ),
+        IconButton(
+          tooltip: 'Yer imi',
+          icon: Icon(bookmarked ? Icons.bookmark : Icons.bookmark_border),
+          onPressed: ready ? pane!.toggleBookmark : null,
+        ),
+        _buildMenu(pane, ready),
+      ],
+    );
+  }
+
+  /// Otomatik gizleme acikken ust / alt cubuklar sayfanin ustunde kayar,
+  /// boylece gizlenince sayfa yerinden oynamaz.
+  List<Widget> _buildAutoBars(PdfPaneState? pane, bool ready, bool bookmarked) {
+    final show = _showBars;
+    final topPad = MediaQuery.paddingOf(context).top;
+    final botPad = MediaQuery.paddingOf(context).bottom;
+    final topH = kToolbarHeight + topPad;
+    const dur = Duration(milliseconds: 180);
+    return [
+      AnimatedPositioned(
+        duration: dur,
+        curve: Curves.easeOut,
+        left: 0,
+        right: 0,
+        height: topH,
+        top: show ? 0.0 : -(topH + 12),
+        child: IgnorePointer(
+          ignoring: !show,
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) => _scheduleHide(),
+            child: _buildTopBar(pane, ready, bookmarked),
+          ),
+        ),
+      ),
+      AnimatedPositioned(
+        duration: dur,
+        curve: Curves.easeOut,
+        left: 0,
+        right: 0,
+        bottom: show ? 0.0 : -(56 + botPad + 12),
+        child: IgnorePointer(
+          ignoring: !show,
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) => _scheduleHide(),
+            child: _buildToolbar(pane),
+          ),
+        ),
+      ),
+      if (!show && !_snipping)
+        Positioned(
+          top: topPad + 2,
+          left: 0,
+          right: 0,
+          child: Center(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _setBars(true),
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Container(
+                  width: 52,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    color: const Color(0x66000000),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.keyboard_arrow_down,
+                      size: 18, color: Colors.white),
+                ),
+              ),
+            ),
+          ),
+        ),
+      // Bilgisayarda: fareyi ust / alt kenara goturunce menuler gelir.
+      if (isDesktop && !show && !_snipping && tools.tool == Tool.hand) ...[
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 6,
+          child: MouseRegion(opaque: false, onEnter: (_) => _setBars(true)),
+        ),
+        Positioned(
+          bottom: 0,
+          left: 0,
+          right: 0,
+          height: 6,
+          child: MouseRegion(opaque: false, onEnter: (_) => _setBars(true)),
+        ),
+      ],
+    ];
+  }
+
+  PreferredSizeWidget _buildSearchBar(PdfPaneState pane) {
+    final total = pane.hits.length;
+    return AppBar(
+      leading: IconButton(
+        icon: const Icon(Icons.arrow_back),
+        onPressed: _stopSearch,
+      ),
+      title: TextField(
+        controller: _searchCtl,
+        autofocus: true,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          border: InputBorder.none,
+          hintText: pane.textLoading
+              ? 'Metin hazırlanıyor…'
+              : (pane.hasTextIndex
+                  ? 'PDF içinde ara'
+                  : 'Bu PDF\'de aranabilir yazı yok'),
+        ),
+        onChanged: (v) => pane.runSearch(v),
+        onSubmitted: (v) {
+          if (pane.searchQuery == v) {
+            pane.stepHit(1);
+          } else {
+            pane.runSearch(v);
+          }
+        },
+      ),
+      actions: [
+        if (pane.searchQuery.trim().isNotEmpty)
+          Center(
+            child: Text(total == 0 ? 'Yok' : '${pane.hitPos + 1}/$total'),
+          ),
+        IconButton(
+          tooltip: 'Önceki',
+          icon: const Icon(Icons.keyboard_arrow_up),
+          onPressed: total > 0 ? () => pane.stepHit(-1) : null,
+        ),
+        IconButton(
+          tooltip: 'Sonraki',
+          icon: const Icon(Icons.keyboard_arrow_down),
+          onPressed: total > 0 ? () => pane.stepHit(1) : null,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTextSelBar(PdfPaneState pane) {
+    return Material(
+      elevation: 6,
+      borderRadius: BorderRadius.circular(24),
+      color: Theme.of(context).colorScheme.surface,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextButton.icon(
+              icon: const Icon(Icons.copy),
+              label: const Text('Kopyala'),
+              onPressed: pane.copyTextSel,
+            ),
+            TextButton.icon(
+              icon: const Icon(Icons.border_color),
+              label: const Text('Vurgula'),
+              onPressed: pane.highlightTextSel,
+            ),
+            IconButton(
+              icon: const Icon(Icons.close),
+              onPressed: pane.clearTextSel,
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -825,6 +1290,21 @@ class _ReaderPageState extends State<ReaderPage> {
           case 'clear':
             _clearPage();
             break;
+          case 'search':
+            _startSearch();
+            break;
+          case 'export':
+            _export();
+            break;
+          case 'snip':
+            _startSnip();
+            break;
+          case 'autohide':
+            _toggleAutoHide();
+            break;
+          case 'float':
+            _toggleFloat();
+            break;
         }
       },
       itemBuilder: (_) => [
@@ -840,6 +1320,9 @@ class _ReaderPageState extends State<ReaderPage> {
                   ? 'Not sayfasını kapat'
                   : 'Not sayfası aç'),
           item('rotate', Icons.rotate_right, 'Bu sayfayı döndür'),
+          item('search', Icons.search, 'PDF içinde ara'),
+          item('snip', Icons.crop, 'Ekran alıntısı (panoya kopyala)'),
+          item('export', Icons.ios_share, 'Notlu PDF olarak dışa aktar'),
         ],
         item('split', Icons.vertical_split,
             _panes.length > 1 ? 'Bölünmüş ekranı kapat' : 'Bölünmüş ekran'),
@@ -856,10 +1339,14 @@ class _ReaderPageState extends State<ReaderPage> {
         if (!isDesktop)
           item('rot', _rotLocked ? Icons.screen_lock_rotation : Icons.screen_rotation,
               _rotLocked ? 'Döndürme kilidini aç' : 'Döndürmeyi kilitle'),
-        if (isDesktop)
+        if (Platform.isWindows)
           item('top', Icons.push_pin_outlined,
               _onTop ? 'Hep üstte: açık' : 'Hep üstte'),
         item('clean', Icons.fullscreen, 'Sade mod'),
+        item('autohide', Icons.unfold_less,
+            'Menüleri otomatik gizle: ${settings.autoHideBars ? 'açık' : 'kapalı'}'),
+        item('float', Icons.widgets_outlined,
+            settings.floatTools ? 'Yüzen araçları gizle' : 'Yüzen araçları göster'),
         if (!isDesktop)
           item('palm', Icons.back_hand_outlined,
               'Avuç içi koruması: ${settings.palmGuard ? 'açık' : 'kapalı'}'),
@@ -879,6 +1366,7 @@ class _ReaderPageState extends State<ReaderPage> {
         if (_active != i) setState(() => _active = i);
       },
       onChanged: _refresh,
+      onTouch: _onPaneTouch,
     );
     if (_panes.length == 1) return pane;
     final st = spec.key.currentState;
@@ -1225,6 +1713,24 @@ class _ReaderPageState extends State<ReaderPage> {
                     tip: 'Soru işareti',
                     onTap: () => _selectTool(Tool.mark),
                   ),
+                  btn(
+                    selected: t == Tool.textBox,
+                    icon: const Icon(Icons.text_fields),
+                    tip: 'Yazı kutusu',
+                    onTap: () => _selectTool(Tool.textBox),
+                  ),
+                  btn(
+                    selected: t == Tool.select,
+                    icon: const Icon(Icons.subject),
+                    tip: 'Metin seç / kopyala',
+                    onTap: () => _selectTool(Tool.select),
+                  ),
+                  btn(
+                    selected: _snipping,
+                    icon: const Icon(Icons.crop),
+                    tip: 'Ekran alıntısı (panoya kopyala)',
+                    onTap: _startSnip,
+                  ),
                   divider(),
                   IconButton(
                     tooltip: 'Geri al',
@@ -1259,6 +1765,37 @@ class _ReaderPageState extends State<ReaderPage> {
       ),
     );
   }
+}
+
+// ------------------------------------------------------------ alinti boyasi
+
+class _SnipPainter extends CustomPainter {
+  _SnipPainter(this.rect);
+  final Rect? rect;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final dim = Paint()..color = const Color(0x77000000);
+    final r = rect;
+    if (r == null) {
+      canvas.drawRect(Offset.zero & size, dim);
+      return;
+    }
+    final path = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(Offset.zero & size)
+      ..addRect(r);
+    canvas.drawPath(path, dim);
+    canvas.drawRect(
+        r,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2);
+  }
+
+  @override
+  bool shouldRepaint(_SnipPainter old) => old.rect != rect;
 }
 
 // ------------------------------------------------------------ odak boyasi

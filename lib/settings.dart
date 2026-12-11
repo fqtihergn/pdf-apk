@@ -25,6 +25,18 @@ class AppSettings {
   int readMode = 0;
   bool palmGuard = true;
 
+  /// Fosforlu kalem yazinin uzerinden gecince kelimelere oturur.
+  bool smartHl = true;
+
+  /// Ust / alt cubuklar dokununca ve bir sure sonra kendiliginden kapanir.
+  bool autoHideBars = true;
+
+  /// Tasinabilir kucuk arac cubugu. Konum 0..1 arasi oran (bos alana gore).
+  bool floatTools = true;
+  bool floatCollapsed = false;
+  double floatX = 0.98;
+  double floatY = 0.35;
+
   File? _file;
 
   Future<void> load() async {
@@ -46,6 +58,12 @@ class AppSettings {
       eraserWhole = j['eraserWhole'] == true;
       readMode = (j['readMode'] as num?)?.toInt() ?? readMode;
       palmGuard = j['palmGuard'] != false;
+      smartHl = j['smartHl'] != false;
+      autoHideBars = j['autoHideBars'] != false;
+      floatTools = j['floatTools'] != false;
+      floatCollapsed = j['floatCollapsed'] == true;
+      floatX = (j['floatX'] as num?)?.toDouble() ?? floatX;
+      floatY = (j['floatY'] as num?)?.toDouble() ?? floatY;
     } catch (_) {}
   }
 
@@ -62,6 +80,12 @@ class AppSettings {
         'eraserWhole': eraserWhole,
         'readMode': readMode,
         'palmGuard': palmGuard,
+        'smartHl': smartHl,
+        'autoHideBars': autoHideBars,
+        'floatTools': floatTools,
+        'floatCollapsed': floatCollapsed,
+        'floatX': floatX,
+        'floatY': floatY,
       }));
     } catch (_) {}
   }
