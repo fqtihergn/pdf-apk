@@ -1,4 +1,4 @@
-# PDF Not 4.1
+# PDF Not 4.2
 
 PDF açıp üstüne kalemle yazma uygulaması.
 
@@ -23,10 +23,25 @@ Kırmızı çarpı çıkarsa: hatalı adıma tıkla, hata yazısını kopyalayı
 - **El**: kaydır, iki parmakla yakınlaştır.
 - **Kalem / Fosforlu**: tek parmakla yaz. Yazarken iki parmakla kaydırıp yakınlaştırabilirsin.
   Seçili kaleme tekrar dokununca renk ve kalınlık seçilir.
-- **Silgi**: üstünden geçtiğin çizgiyi siler.
+- **Silgi**: iki modu var, simgedeki rakam hangisinde olduğunu gösterir. Silgiye tekrar dokununca ayarlar açılır.
+  **1 = parça parça** (üstünden geçtiğin kısım silinir), **2 = tek dokunuşta sil** (yazıya bir kez dokun, çizgi komple gider).
 - **Geri al / İleri al**: alt barda.
 - Sağ üstteki sayı: sayfaya git. Çöp ikonu: o sayfadaki tüm yazıları siler.
 - Notlar otomatik kaydedilir. Kapatıp açınca da silinebilir/düzenlenebilir.
+
+## 4.2'de yeni
+
+- **Menüler artık sayfaya dokununca kapanmaz.** Sadece bir süre (varsayılan 10 sn) hiç dokunmazsan kapanır.
+  Süre: üç nokta menüsü > "Menü kapanma süresi" (5 / 10 / 20 / 40 sn).
+  Menüler gizliyken **ekrana tek kez dokunman yeterli**, yukarı uzanmana gerek yok
+  (yazı yazmak dokunuştan ayırt edilir: çizgi çekersen menü açılmaz, nokta/kısa dokunuş açar).
+  Kalem/silgi açıkken menü açan dokunuş nokta koymaz, silmez.
+- **Yapay zekâ kısayolları** (Gemini · Claude · ChatGPT): ekran alıntısı alınca altta bir şerit çıkar,
+  birine bas, uygulama açılır, alıntıyı yapıştır. Şerit 12 sn sonra kaybolur; her zaman da alt çubuktaki,
+  yüzen araçlardaki ya da üç nokta menüsündeki yıldız (✨) simgesiyle ulaşılır.
+  Android'de uygulama kuruluysa o açılır, değilse site açılır; ekranı böldüysen (çoklu pencere) yan pencerede açılır.
+  Windows'ta Chrome/Edge'in küçük uygulama penceresinde açılır, istediğin gibi büyütürsün.
+- **Silgi: 2 mod** (yukarıda "Silgi" maddesine bak). Silgiyle tek dokunuş artık silme yapar.
 
 ## 4.1'de yeni
 

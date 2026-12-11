@@ -1,7 +1,7 @@
 name: pdf_not
 description: PDF okuyup ustune kalemle not alma uygulamasi
 publish_to: 'none'
-version: 4.1.0+5
+version: 4.2.0+6
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
