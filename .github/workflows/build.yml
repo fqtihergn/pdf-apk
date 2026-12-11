@@ -25,6 +25,120 @@ jobs:
       - name: Uygulama adini ayarla
         run: sed -i 's/android:label="pdf_not"/android:label="PDF Not"/' android/app/src/main/AndroidManifest.xml
 
+      - name: Internet izni (telefon-PC aktarimi icin)
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's|<application|<application android:usesCleartextTraffic="true"|' $M
+          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' $M
+          grep -n "INTERNET\|Cleartext" $M
+
+      - name: Panoya resim kopyalama (Android, ekran alintisi icin)
+        run: |
+          D=android/app/src/main/kotlin/com/kuzi/pdf_not
+          mkdir -p $D
+          cat > $D/MainActivity.kt <<'KOTLIN_EOF'
+          package com.kuzi.pdf_not
+
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.net.Uri
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+          import java.io.File
+
+          class MainActivity : FlutterActivity() {
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pdf_not/clipboard")
+                      .setMethodCallHandler { call, result ->
+                          if (call.method == "copyImage") {
+                              try {
+                                  val bytes = call.arguments as ByteArray
+                                  val dir = File(cacheDir, "clip")
+                                  dir.mkdirs()
+                                  dir.listFiles()?.forEach { it.delete() }
+                                  val f = File(dir, "alinti_" + System.currentTimeMillis() + ".png")
+                                  f.writeBytes(bytes)
+                                  val uri = Uri.parse("content://" + packageName + ".clip/" + f.name)
+                                  val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                  cm.setPrimaryClip(ClipData.newUri(contentResolver, "Alinti", uri))
+                                  result.success(true)
+                              } catch (e: Exception) {
+                                  result.success(false)
+                              }
+                          } else {
+                              result.notImplemented()
+                          }
+                      }
+              }
+          }
+          KOTLIN_EOF
+          cat > $D/ClipImageProvider.kt <<'KOTLIN_EOF'
+          package com.kuzi.pdf_not
+
+          import android.content.ContentProvider
+          import android.content.ContentValues
+          import android.database.Cursor
+          import android.database.MatrixCursor
+          import android.net.Uri
+          import android.os.ParcelFileDescriptor
+          import android.provider.OpenableColumns
+          import java.io.File
+          import java.io.FileNotFoundException
+
+          class ClipImageProvider : ContentProvider() {
+              private fun fileFor(uri: Uri): File {
+                  val ctx = context ?: throw FileNotFoundException("no context")
+                  val name = uri.lastPathSegment ?: throw FileNotFoundException("no name")
+                  val f = File(File(ctx.cacheDir, "clip"), name)
+                  if (!f.exists()) throw FileNotFoundException(name)
+                  return f
+              }
+
+              override fun onCreate(): Boolean = true
+
+              override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+                  return ParcelFileDescriptor.open(fileFor(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+              }
+
+              override fun getType(uri: Uri): String? = "image/png"
+
+              override fun query(
+                  uri: Uri,
+                  projection: Array<String>?,
+                  selection: String?,
+                  selectionArgs: Array<String>?,
+                  sortOrder: String?
+              ): Cursor? {
+                  return try {
+                      val f = fileFor(uri)
+                      val c = MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))
+                      c.addRow(arrayOf<Any>(f.name, f.length()))
+                      c
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+
+              override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int = 0
+
+              override fun update(
+                  uri: Uri,
+                  values: ContentValues?,
+                  selection: String?,
+                  selectionArgs: Array<String>?
+              ): Int = 0
+          }
+          KOTLIN_EOF
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's|</application>|<provider android:name="com.kuzi.pdf_not.ClipImageProvider" android:authorities="com.kuzi.pdf_not.clip" android:exported="false" android:grantUriPermissions="true" /></application>|' $M
+          grep -n "ClipImageProvider" $M
+          ls $D
+
       - run: flutter pub get
 
       - name: Imza anahtarini yerlestir
