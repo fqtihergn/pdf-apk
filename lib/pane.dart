@@ -54,6 +54,9 @@ const markNames = <String>['Doğru', 'Yanlış', 'Boş', 'Yıldız'];
 
 const double _gap = 10;
 const double maxScale = 6;
+
+/// Sayfa en fazla %25'e kadar kucultulebilir.
+const double minScale = 0.25;
 const double _palmRadius = 26;
 const double _markSize = 0.055; // sayfa genisligine oranla
 const double _btnSize = 0.075;
@@ -179,6 +182,7 @@ class PdfPane extends StatefulWidget {
     required this.onActivate,
     required this.onChanged,
     this.onTouch,
+    this.onPageTap,
     this.initialPage,
   });
 
@@ -189,6 +193,10 @@ class PdfPane extends StatefulWidget {
 
   /// Sayfaya her dokunuldugunda (menuleri gizlemek icin).
   final VoidCallback? onTouch;
+
+  /// Sayfaya kisa bir dokunus olunca. true donerse dokunus menuleri acmak icin
+  /// harcanmistir: nokta konmaz, silgi silmez.
+  final bool Function()? onPageTap;
   final int? initialPage;
 
   @override
@@ -242,6 +250,7 @@ class PdfPaneState extends State<PdfPane> {
   Map<int, List<Stroke>>? _eraseBefore;
   Offset? _eraseStart;
   bool _erasing = false;
+  bool _tapErased = false;
 
   // Dokunus algilama
   int? _tapPointer;
@@ -480,7 +489,7 @@ class PdfPaneState extends State<PdfPane> {
   }
 
   void _zoomTo(double ns, Offset focal) {
-    ns = ns.clamp(1.0, maxScale).toDouble();
+    ns = ns.clamp(minScale, maxScale).toDouble();
     final scene = _tc.toScene(focal);
     _tc.value = _matrix(ns, focal - scene * ns);
   }
@@ -685,6 +694,12 @@ class PdfPaneState extends State<PdfPane> {
         e is PointerUpEvent;
     if (e.pointer == _tapPointer) _tapPointer = null;
 
+    // Menuler gizliyken kisa dokunus: menuleri ac (nokta / silme yapma).
+    var spent = false;
+    if (isTap && !_multi && _activePointers == 0) {
+      spent = widget.onPageTap?.call() ?? false;
+    }
+
     if (_pointers.containsKey(e.pointer)) {
       _pointers.remove(e.pointer);
       if (_multi) {
@@ -693,9 +708,18 @@ class PdfPaneState extends State<PdfPane> {
         } else if (_pointers.isEmpty) {
           _multi = false;
         }
+      } else if (spent) {
+        _dropGesture();
       } else {
         _endDraw(isTap: isTap);
       }
+    }
+
+    // Kaydirma modunda dokunus ayrica cift dokunusla yakinlastirmaya da
+    // sayilsin; diger araclarda sadece menuyu acmis olur.
+    if (spent && tools.tool != Tool.hand) {
+      _tapCount = 0;
+      return;
     }
 
     if (isTap && tools.tool == Tool.mark) {
@@ -713,7 +737,25 @@ class PdfPaneState extends State<PdfPane> {
     }
   }
 
+  /// Yarim kalan cizgiyi / silmeyi iptal eder (dokunus menuye harcandi).
+  void _dropGesture() {
+    _holdTimer?.cancel();
+    _live = null;
+    _eraseBefore = null;
+    _eraseStart = null;
+    _erasing = false;
+    _tapErased = false;
+    _liveTick.value++;
+  }
+
   void _registerTap(Offset pos) {
+    // Silgiyle tek dokunusta bir sey silindiyse bu dokunus cift / uc dokunus
+    // sayilmaz (yoksa art arda silerken yakinlastirir ya da kalemi degistirir).
+    if (tools.tool == Tool.eraser && _tapErased) {
+      _tapErased = false;
+      _tapCount = 0;
+      return;
+    }
     final now = DateTime.now();
     if (_tapCount > 0 &&
         now.difference(_lastTapTime).inMilliseconds < 350 &&
@@ -730,7 +772,9 @@ class PdfPaneState extends State<PdfPane> {
       _tapTimer?.cancel();
       _tapTimer = Timer(const Duration(milliseconds: 280), () {
         _tapCount = 0;
-        if (mounted) _zoomTo(_scale > 1.2 ? 1 : 2.5, pos);
+        if (mounted) {
+          _zoomTo(_scale > 1.2 || _scale < 0.95 ? 1 : 2.5, pos);
+        }
       });
     } else if (_tapCount >= 3) {
       _tapTimer?.cancel();
@@ -745,7 +789,9 @@ class PdfPaneState extends State<PdfPane> {
     if (t == Tool.pen || t == Tool.highlighter) {
       tools.lastDrawTool = t;
       tools.setTool(Tool.eraser);
-      tools.say('Silgi');
+      tools.say(settings.eraserWhole
+          ? 'Silgi 2 · tek dokunuşta sil'
+          : 'Silgi 1 · parça parça');
     } else if (t == Tool.eraser) {
       tools.setTool(tools.lastDrawTool);
       tools.say(tools.lastDrawTool == Tool.highlighter ? 'Fosforlu' : 'Kalem');
@@ -758,6 +804,7 @@ class PdfPaneState extends State<PdfPane> {
     if (t == Tool.eraser) {
       _eraseStart = scene;
       _erasing = false;
+      _tapErased = false;
       _eraseBefore = {};
       return;
     }
@@ -881,6 +928,13 @@ class PdfPaneState extends State<PdfPane> {
     _holdTimer?.cancel();
     final t = tools.tool;
     if (t == Tool.eraser) {
+      _tapErased = false;
+      // Surukleme olmadan tek dokunus: dokunulan yeri sil.
+      final tapAt = _eraseStart;
+      if (isTap && !_erasing && tapAt != null && _eraseBefore != null) {
+        _eraseAt(tapAt);
+        _tapErased = _eraseBefore!.isNotEmpty;
+      }
       final before = _eraseBefore;
       _eraseBefore = null;
       _eraseStart = null;
@@ -974,7 +1028,10 @@ class PdfPaneState extends State<PdfPane> {
     if (idx == null || before == null) return;
     final it = _items[idx];
     final n = _normIn(scene, it);
-    final r = eraserSizes[settings.eraserSizeIdx] / 2 / _scale / it.rect.width;
+    // "Tek dokunusta sil" modunda biraz daha genis dokunma payi.
+    final px = eraserSizes[settings.eraserSizeIdx] / 2 +
+        (settings.eraserWhole ? 6.0 : 0.0);
+    final r = px / _scale / it.rect.width;
     final changed = ink.eraseAt(it.key, n, r,
         whole: settings.eraserWhole, before: before, recent: tools.recent);
     if (changed) setState(() => session!.rev++);
@@ -995,7 +1052,7 @@ class PdfPaneState extends State<PdfPane> {
     final focal = Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
     final dist = (a - b).distance;
     var ns = _startDist < 1 ? _startScale : _startScale * dist / _startDist;
-    ns = ns.clamp(1.0, maxScale).toDouble();
+    ns = ns.clamp(minScale, maxScale).toDouble();
     _tc.value = _matrix(ns, focal - _sceneFocal * ns);
   }
 
@@ -1792,8 +1849,14 @@ class PdfPaneState extends State<PdfPane> {
             child: InteractiveViewer(
               transformationController: _tc,
               constrained: false,
-              minScale: 1,
+              minScale: minScale,
               maxScale: maxScale,
+              onInteractionEnd: (_) {
+                // Sayfa kucukken ortala, buyukken sinirlarin icinde tut.
+                final m = _tc.value.storage;
+                if (_viewport.isEmpty) return;
+                _tc.value = _matrix(m[0], Offset(m[12], m[13]));
+              },
               panEnabled: !drawing || tools.tapOnly,
               scaleEnabled: (!drawing || tools.tapOnly) && !isDesktop,
               boundaryMargin: EdgeInsets.zero,

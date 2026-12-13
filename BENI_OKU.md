@@ -1,4 +1,4 @@
-# PDF Not 4.2
+# PDF Not 4.3
 
 PDF açıp üstüne kalemle yazma uygulaması.
 
@@ -28,6 +28,12 @@ Kırmızı çarpı çıkarsa: hatalı adıma tıkla, hata yazısını kopyalayı
 - **Geri al / İleri al**: alt barda.
 - Sağ üstteki sayı: sayfaya git. Çöp ikonu: o sayfadaki tüm yazıları siler.
 - Notlar otomatik kaydedilir. Kapatıp açınca da silinebilir/düzenlenebilir.
+
+## 4.3'te yeni
+
+- **Karanlık mod**: Kitaplıktaki ve okuyucudaki üç nokta menüsünde "Karanlık mod" (Sistem → Açık → Koyu). Koyu seçilince hem uygulama hem PDF sayfaları kararır.
+- **Sayfa %25'e kadar küçülür** (iki parmakla sıkıştır ya da Ctrl + tekerlek). Çift dokunuş küçükken %100'e döndürür.
+- Kitaplıkta başlığın yanında sürüm yazar (v4.3): yeni derlemeyi kurduğunu buradan anlarsın.
 
 ## 4.2'de yeni
 

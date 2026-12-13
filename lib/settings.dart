@@ -1,7 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:path_provider/path_provider.dart';
+
+/// Tema degisince MaterialApp'i yeniden cizdirmek icin.
+final ValueNotifier<int> themeRev = ValueNotifier<int>(0);
+
+const themeNames = <String>['Sistem', 'Açık', 'Koyu'];
 
 class PenPreset {
   PenPreset(this.color, this.sizeIdx);
@@ -23,6 +29,9 @@ class AppSettings {
 
   /// 0 = normal, 1 = sepya, 2 = karanlik
   int readMode = 0;
+
+  /// Uygulama temasi: 0 = sistem, 1 = acik, 2 = koyu.
+  int themeMode = 0;
   bool palmGuard = true;
 
   /// Fosforlu kalem yazinin uzerinden gecince kelimelere oturur.
@@ -30,6 +39,9 @@ class AppSettings {
 
   /// Ust / alt cubuklar dokununca ve bir sure sonra kendiliginden kapanir.
   bool autoHideBars = true;
+
+  /// Hic dokunulmazsa menuler kac saniye sonra kapansin (5 / 10 / 20 / 40).
+  int barHideSecs = 10;
 
   /// Tasinabilir kucuk arac cubugu. Konum 0..1 arasi oran (bos alana gore).
   bool floatTools = true;
@@ -57,14 +69,31 @@ class AppSettings {
       eraserSizeIdx = (j['eraserSize'] as num?)?.toInt() ?? eraserSizeIdx;
       eraserWhole = j['eraserWhole'] == true;
       readMode = (j['readMode'] as num?)?.toInt() ?? readMode;
+      themeMode = (j['themeMode'] as num?)?.toInt() ?? themeMode;
+      if (themeMode < 0 || themeMode > 2) themeMode = 0;
       palmGuard = j['palmGuard'] != false;
       smartHl = j['smartHl'] != false;
       autoHideBars = j['autoHideBars'] != false;
+      barHideSecs = (j['barHideSecs'] as num?)?.toInt() ?? barHideSecs;
+      if (barHideSecs < 3) barHideSecs = 10;
       floatTools = j['floatTools'] != false;
       floatCollapsed = j['floatCollapsed'] == true;
       floatX = (j['floatX'] as num?)?.toDouble() ?? floatX;
       floatY = (j['floatY'] as num?)?.toDouble() ?? floatY;
     } catch (_) {}
+  }
+
+  /// Temayi degistirir. Koyu secilince PDF sayfalari da kararir, acik secilince
+  /// (karanlik okuma modundaysa) normale doner.
+  void setTheme(int m) {
+    themeMode = m;
+    if (m == 2) {
+      readMode = 2;
+    } else if (m == 1 && readMode == 2) {
+      readMode = 0;
+    }
+    save();
+    themeRev.value++;
   }
 
   Future<void> save() async {
@@ -79,9 +108,11 @@ class AppSettings {
         'eraserSize': eraserSizeIdx,
         'eraserWhole': eraserWhole,
         'readMode': readMode,
+        'themeMode': themeMode,
         'palmGuard': palmGuard,
         'smartHl': smartHl,
         'autoHideBars': autoHideBars,
+        'barHideSecs': barHideSecs,
         'floatTools': floatTools,
         'floatCollapsed': floatCollapsed,
         'floatX': floatX,

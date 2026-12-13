@@ -10,7 +10,7 @@ import 'settings.dart';
 import 'storage.dart';
 import 'transfer.dart';
 
-const appVersion = '4.1';
+const appVersion = '4.3';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,14 +24,25 @@ class PdfNotApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'PDF Not',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF3B6EA8),
-        useMaterial3: true,
-      ),
-      home: const LibraryPage(),
+    return ValueListenableBuilder<int>(
+      valueListenable: themeRev,
+      builder: (context, _, __) {
+        const seed = Color(0xFF3B6EA8);
+        return MaterialApp(
+          title: 'PDF Not',
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(colorSchemeSeed: seed, useMaterial3: true),
+          darkTheme: ThemeData(
+            colorSchemeSeed: seed,
+            brightness: Brightness.dark,
+            useMaterial3: true,
+          ),
+          themeMode: settings.themeMode == 1
+              ? ThemeMode.light
+              : (settings.themeMode == 2 ? ThemeMode.dark : ThemeMode.system),
+          home: const LibraryPage(),
+        );
+      },
     );
   }
 }
@@ -299,7 +310,7 @@ class _LibraryPageState extends State<LibraryPage> {
                   onPressed: () => setState(() => _folder = null),
                 )
               : null,
-          title: Text(inFolder ? _folder! : 'PDF Not'),
+          title: Text(inFolder ? _folder! : 'PDF Not  v$appVersion'),
           actions: [
             if (!inFolder)
               IconButton(
@@ -311,6 +322,9 @@ class _LibraryPageState extends State<LibraryPage> {
               onSelected: (v) {
                 if (v == 'transfer') _openTransfer();
                 if (v == 'backup') _openBackups();
+                if (v == 'theme') {
+                  settings.setTheme((settings.themeMode + 1) % 3);
+                }
                 if (v == 'about') {
                   showAboutDialog(
                     context: context,
@@ -319,10 +333,13 @@ class _LibraryPageState extends State<LibraryPage> {
                   );
                 }
               },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'transfer', child: Text('Telefon ↔ PC aktarım')),
-                PopupMenuItem(value: 'backup', child: Text('Yedekler')),
-                PopupMenuItem(value: 'about', child: Text('Hakkında')),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                    value: 'theme',
+                    child: Text('Karanlık mod: ${themeNames[settings.themeMode]}')),
+                const PopupMenuItem(value: 'transfer', child: Text('Telefon ↔ PC aktarım')),
+                const PopupMenuItem(value: 'backup', child: Text('Yedekler')),
+                const PopupMenuItem(value: 'about', child: Text('Hakkında')),
               ],
             ),
           ],

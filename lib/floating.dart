@@ -5,6 +5,40 @@ import 'package:flutter/material.dart';
 import 'settings.dart';
 import 'tools.dart';
 
+/// Silgi simgesi; kosedeki rakam silgi modunu gosterir:
+/// 1 = parca parca siler, 2 = tek dokunusta tum cizgiyi siler.
+Widget eraserIcon(bool whole, {Color? color}) {
+  return Stack(
+    clipBehavior: Clip.none,
+    alignment: Alignment.center,
+    children: [
+      Icon(Icons.cleaning_services_outlined, color: color),
+      Positioned(
+        right: -4,
+        bottom: -3,
+        child: Container(
+          width: 13,
+          height: 13,
+          alignment: Alignment.center,
+          decoration: const BoxDecoration(
+            color: Color(0xFF3B6EA8),
+            shape: BoxShape.circle,
+          ),
+          child: Text(
+            whole ? '2' : '1',
+            style: const TextStyle(
+              fontSize: 9,
+              height: 1,
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
 /// Ekranda serbestce tasinabilen kucuk arac cubugu:
 /// kaydir, kalem, fosforlu, silgi, geri/ileri al, ekran alintisi.
 /// Ustundeki tutamaktan surukle; tutamaga dokunursan daralir / acilir.
@@ -20,6 +54,7 @@ class FloatingTools extends StatefulWidget {
     required this.onUndo,
     required this.onRedo,
     required this.onSnip,
+    required this.onAi,
   });
 
   final ToolState tools;
@@ -30,6 +65,7 @@ class FloatingTools extends StatefulWidget {
   final VoidCallback onUndo;
   final VoidCallback onRedo;
   final VoidCallback onSnip;
+  final VoidCallback onAi;
 
   @override
   State<FloatingTools> createState() => _FloatingToolsState();
@@ -39,7 +75,7 @@ class _FloatingToolsState extends State<FloatingTools> {
   static const double _btnH = 38;
   static const double _gripH = 26;
   static const double _w = 44;
-  static const int _count = 7;
+  static const int _count = 8;
 
   double _frac(double v) => v < 0 ? 0.0 : (v > 1 ? 1.0 : v);
 
@@ -201,8 +237,10 @@ class _FloatingToolsState extends State<FloatingTools> {
                   ),
                   btn(
                     selected: t == Tool.eraser,
-                    icon: const Icon(Icons.cleaning_services_outlined),
-                    tip: 'Silgi',
+                    icon: eraserIcon(settings.eraserWhole),
+                    tip: settings.eraserWhole
+                        ? 'Silgi 2 (tek dokunuşta sil)'
+                        : 'Silgi 1 (parça parça)',
                     onTap: () => widget.onTool(Tool.eraser),
                   ),
                   btn(
@@ -222,6 +260,12 @@ class _FloatingToolsState extends State<FloatingTools> {
                     icon: const Icon(Icons.crop),
                     tip: 'Ekran alıntısı (panoya kopyala)',
                     onTap: widget.onSnip,
+                  ),
+                  btn(
+                    selected: false,
+                    icon: const Icon(Icons.auto_awesome),
+                    tip: 'Gemini · Claude · ChatGPT',
+                    onTap: widget.onAi,
                   ),
                 ],
               ),

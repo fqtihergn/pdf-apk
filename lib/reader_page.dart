@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'ai.dart';
 import 'exporter.dart';
 import 'floating.dart';
 import 'ontop.dart';
@@ -49,6 +50,10 @@ class _ReaderPageState extends State<ReaderPage> {
   bool _barsVisible = true;
   Timer? _hideTimer;
 
+  // Alintidan sonra cikan "Gemini / Claude / ChatGPT'ye git" seridi
+  bool _aiBar = false;
+  Timer? _aiTimer;
+
   // Ekran alintisi
   final GlobalKey _captureKey = GlobalKey();
   bool _snipping = false;
@@ -80,6 +85,7 @@ class _ReaderPageState extends State<ReaderPage> {
     tools.removeListener(_onTools);
     _swTimer?.cancel();
     _hideTimer?.cancel();
+    _aiTimer?.cancel();
     _searchCtl.dispose();
     WakelockPlus.disable().catchError((_) {});
     if (!isDesktop) {
@@ -121,7 +127,7 @@ class _ReaderPageState extends State<ReaderPage> {
   void _scheduleHide() {
     _hideTimer?.cancel();
     if (!settings.autoHideBars || _clean) return;
-    _hideTimer = Timer(const Duration(seconds: 4), () {
+    _hideTimer = Timer(Duration(seconds: settings.barHideSecs), () {
       if (!mounted || _searching || _clean) return;
       _setBars(false);
     });
@@ -142,10 +148,31 @@ class _ReaderPageState extends State<ReaderPage> {
     }
   }
 
-  /// Sayfaya dokunuldu: cubuklar aciksa kapat.
+  /// Sayfaya dokunuldu: menuler aciksa kapanma sayaci basa doner
+  /// (artik dokununca kapanmaz, sadece bir sure dokunulmazsa kapanir).
   void _onPaneTouch() {
     if (_snipping || !_autoBars || _searching) return;
-    if (_barsVisible) _setBars(false);
+    if (_barsVisible) _scheduleHide();
+  }
+
+  /// Sayfaya kisa bir dokunus oldu (yazi / cizgi degil). Menuler gizliyse
+  /// aciriz ve true doneriz; boylece o dokunus nokta ya da silme sayilmaz.
+  /// Isaret ve yazi kutusu araclarinda dokunusun kendi isi var, acmayiz.
+  bool _onPageTap() {
+    if (!_autoBars || _snipping || _searching || _barsVisible) return false;
+    final t = tools.tool;
+    if (t == Tool.mark || t == Tool.textBox) return false;
+    _setBars(true);
+    return true;
+  }
+
+  void _cycleHideTime() {
+    const opts = <int>[5, 10, 20, 40];
+    final i = opts.indexOf(settings.barHideSecs);
+    settings.barHideSecs = opts[(i + 1) % opts.length];
+    settings.save();
+    _scheduleHide();
+    _toast('Menü ${settings.barHideSecs} sn sonra kapanır');
   }
 
   void _toggleAutoHide() {
@@ -208,6 +235,99 @@ class _ReaderPageState extends State<ReaderPage> {
     final ok = await snipToClipboard(_captureKey, r, ratio);
     if (!mounted) return;
     _toast(ok ? 'Alıntı panoya kopyalandı' : 'Panoya kopyalanamadı');
+    if (ok) _showAiBar();
+  }
+
+  // ------------------------------------------------ yapay zeka kisayollari
+
+  void _showAiBar() {
+    _aiTimer?.cancel();
+    setState(() => _aiBar = true);
+    _aiTimer = Timer(const Duration(seconds: 12), () {
+      if (mounted) setState(() => _aiBar = false);
+    });
+  }
+
+  Future<void> _openAi(AiApp app) async {
+    _aiTimer?.cancel();
+    if (_aiBar) setState(() => _aiBar = false);
+    final ok = await openAiApp(app);
+    if (!mounted) return;
+    if (!ok) _toast('${app.label} açılamadı');
+  }
+
+  void _openAiSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Yapay zekâya git',
+                style: Theme.of(ctx).textTheme.titleMedium),
+            const SizedBox(height: 6),
+            Text(
+              Platform.isWindows
+                  ? 'Küçük bir pencerede açılır; istediğin gibi büyütebilirsin.'
+                  : 'Ekranı böldüysen (çoklu pencere) yan pencerede açılır. '
+                      'Sonra alıntıyı uzun basıp yapıştır.',
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 14),
+            AiButtons(onOpen: (a) {
+              Navigator.pop(ctx);
+              _openAi(a);
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAiBar() {
+    final botPad = MediaQuery.paddingOf(context).bottom;
+    return Positioned(
+      left: 8,
+      right: 8,
+      bottom: botPad + 72,
+      child: Center(
+        child: Material(
+          elevation: 8,
+          color: const Color(0xFF263238),
+          borderRadius: BorderRadius.circular(24),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 6, 4, 6),
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                const Text('Panoya kopyalandı →',
+                    style: TextStyle(color: Colors.white, fontSize: 13)),
+                for (final a in AiApp.values)
+                  ActionChip(
+                    avatar: CircleAvatar(radius: 6, backgroundColor: a.color),
+                    label: Text(a.label),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _openAi(a),
+                  ),
+                IconButton(
+                  tooltip: 'Kapat',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close, color: Colors.white, size: 20),
+                  onPressed: () {
+                    _aiTimer?.cancel();
+                    setState(() => _aiBar = false);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   List<Widget> _buildSnipLayer() {
@@ -282,6 +402,11 @@ class _ReaderPageState extends State<ReaderPage> {
       if (t == Tool.mark) return _openMarkSheet();
     }
     tools.setTool(t);
+    if (t == Tool.eraser) {
+      _toast(settings.eraserWhole
+          ? 'Silgi 2 · dokun: çizgiyi komple sil'
+          : 'Silgi 1 · parça parça sil');
+    }
     if (t == Tool.textBox) _toast('Dokun: yazı ekle · yazıya dokun: düzenle');
     if (t == Tool.select) _toast('Yazının üstünden sürükle: seç');
     if (t == Tool.mark && !_markHintShown) {
@@ -410,24 +535,33 @@ class _ReaderPageState extends State<ReaderPage> {
                 spacing: 10,
                 children: [
                   ChoiceChip(
-                    label: const Text('Normal silgi'),
+                    label: const Text('Silgi 1 · parça parça'),
                     selected: !settings.eraserWhole,
                     onSelected: (_) {
                       settings.eraserWhole = false;
                       settings.save();
                       setSheet(() {});
+                      _refresh();
                     },
                   ),
                   ChoiceChip(
-                    label: const Text('Tüm çizgiyi sil'),
+                    label: const Text('Silgi 2 · tek dokunuşta sil'),
                     selected: settings.eraserWhole,
                     onSelected: (_) {
                       settings.eraserWhole = true;
                       settings.save();
                       setSheet(() {});
+                      _refresh();
                     },
                   ),
                 ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                settings.eraserWhole
+                    ? 'Yazıya tek dokun: dokunduğun çizgi komple silinir.'
+                    : 'Üstünden geçtiğin kısım silinir (nokta nokta).',
+                style: Theme.of(ctx).textTheme.bodySmall,
               ),
               const SizedBox(height: 16),
               SizedBox(
@@ -1018,7 +1152,9 @@ class _ReaderPageState extends State<ReaderPage> {
               onUndo: () => _pane?.undo(),
               onRedo: () => _pane?.redo(),
               onSnip: _startSnip,
+              onAi: _openAiSheet,
             ),
+          if (_aiBar && !_snipping) _buildAiBar(),
           if (_snipping) ..._buildSnipLayer(),
         ],
       ),
@@ -1270,6 +1406,12 @@ class _ReaderPageState extends State<ReaderPage> {
             tools.hideInk = !tools.hideInk;
             tools.changed();
             break;
+          case 'theme':
+            settings.setTheme((settings.themeMode + 1) % 3);
+            setState(() {});
+            tools.changed();
+            _toast('Karanlık mod: ${themeNames[settings.themeMode]}');
+            break;
           case 'read':
             _chooseReadMode();
             break;
@@ -1301,6 +1443,12 @@ class _ReaderPageState extends State<ReaderPage> {
             break;
           case 'autohide':
             _toggleAutoHide();
+            break;
+          case 'hidetime':
+            _cycleHideTime();
+            break;
+          case 'ai':
+            _openAiSheet();
             break;
           case 'float':
             _toggleFloat();
@@ -1334,6 +1482,8 @@ class _ReaderPageState extends State<ReaderPage> {
         item('bm', Icons.bookmarks_outlined, 'Yer imleri'),
         item('hide', tools.hideInk ? Icons.visibility : Icons.visibility_off,
             tools.hideInk ? 'Notları göster' : 'Notları gizle'),
+        item('theme', Icons.dark_mode_outlined,
+            'Karanlık mod: ${themeNames[settings.themeMode]}'),
         item('read', Icons.contrast,
             'Okuma modu: ${readModeNames[settings.readMode]}'),
         if (!isDesktop)
@@ -1345,6 +1495,10 @@ class _ReaderPageState extends State<ReaderPage> {
         item('clean', Icons.fullscreen, 'Sade mod'),
         item('autohide', Icons.unfold_less,
             'Menüleri otomatik gizle: ${settings.autoHideBars ? 'açık' : 'kapalı'}'),
+        if (settings.autoHideBars)
+          item('hidetime', Icons.timer_outlined,
+              'Menü kapanma süresi: ${settings.barHideSecs} sn'),
+        item('ai', Icons.auto_awesome, 'Gemini · Claude · ChatGPT\'ye git'),
         item('float', Icons.widgets_outlined,
             settings.floatTools ? 'Yüzen araçları gizle' : 'Yüzen araçları göster'),
         if (!isDesktop)
@@ -1367,6 +1521,7 @@ class _ReaderPageState extends State<ReaderPage> {
       },
       onChanged: _refresh,
       onTouch: _onPaneTouch,
+      onPageTap: _onPageTap,
     );
     if (_panes.length == 1) return pane;
     final st = spec.key.currentState;
@@ -1696,8 +1851,10 @@ class _ReaderPageState extends State<ReaderPage> {
                   ),
                   btn(
                     selected: t == Tool.eraser,
-                    icon: const Icon(Icons.cleaning_services_outlined),
-                    tip: 'Silgi',
+                    icon: eraserIcon(settings.eraserWhole),
+                    tip: settings.eraserWhole
+                        ? 'Silgi 2 (tek dokunuşta sil) · tekrar dokun: ayarlar'
+                        : 'Silgi 1 (parça parça) · tekrar dokun: ayarlar',
                     onTap: () => _selectTool(Tool.eraser),
                   ),
                   btn(
@@ -1730,6 +1887,12 @@ class _ReaderPageState extends State<ReaderPage> {
                     icon: const Icon(Icons.crop),
                     tip: 'Ekran alıntısı (panoya kopyala)',
                     onTap: _startSnip,
+                  ),
+                  btn(
+                    selected: false,
+                    icon: const Icon(Icons.auto_awesome),
+                    tip: 'Gemini · Claude · ChatGPT',
+                    onTap: _openAiSheet,
                   ),
                   divider(),
                   IconButton(
