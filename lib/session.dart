@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
 import 'ink.dart';
 import 'storage.dart';
@@ -16,6 +16,20 @@ class DocSession extends ChangeNotifier {
   int rev = 0;
   int _refs = 0;
   Timer? _timer;
+  bool _dirty = false;
+
+  static final Set<DocSession> _live = {};
+  static bool _observing = false;
+
+  /// Bekleyen kayitlari hemen yazar (uygulama arka plana giderken).
+  static void flushAll() {
+    for (final s in _live.toList()) {
+      if (s._dirty) {
+        s._timer?.cancel();
+        s.saveNow();
+      }
+    }
+  }
 
   static final Map<String, Future<DocSession>> _cache = {};
 
@@ -27,6 +41,11 @@ class DocSession extends ChangeNotifier {
     });
     final s = await f;
     s._refs++;
+    _live.add(s);
+    if (!_observing) {
+      _observing = true;
+      WidgetsBinding.instance.addObserver(_Flusher());
+    }
     return s;
   }
 
@@ -34,6 +53,7 @@ class DocSession extends ChangeNotifier {
     _refs--;
     if (_refs <= 0) {
       _cache.remove(pdf.path);
+      _live.remove(this);
       _timer?.cancel();
       saveNow();
     }
@@ -42,12 +62,23 @@ class DocSession extends ChangeNotifier {
   /// Notlar degisti: tum panelleri yenile ve kaydet.
   void changed() {
     rev++;
+    _dirty = true;
     notifyListeners();
     _timer?.cancel();
-    _timer = Timer(const Duration(milliseconds: 700), saveNow);
+    // Her vurusta diske yazmak pil yer: 3 sn bekle; uygulama arka plana
+    // giderken ya da kapanirken zaten hemen kaydedilir.
+    _timer = Timer(const Duration(seconds: 3), saveNow);
   }
 
   void saveNow() {
+    _dirty = false;
     ink.save(notesFile);
+  }
+}
+
+class _Flusher with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) DocSession.flushAll();
   }
 }

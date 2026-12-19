@@ -52,7 +52,7 @@ const markColors = <Color>[
 ];
 const markNames = <String>['Doğru', 'Yanlış', 'Boş', 'Yıldız'];
 
-const double _gap = 10;
+const double _gap = 14;
 const double maxScale = 6;
 
 /// Sayfa en fazla %25'e kadar kucultulebilir.
@@ -107,7 +107,7 @@ class _Renderer {
   Future<void> _chain = Future<void>.value();
   bool closed = false;
 
-  Future<Uint8List?> render(int idx, double width) {
+  Future<Uint8List?> render(int idx, double width, {int quality = 88}) {
     final c = Completer<Uint8List?>();
     _chain = _chain.then((_) async {
       if (closed) {
@@ -123,7 +123,7 @@ class _Renderer {
             height: h,
             format: PdfPageImageFormat.jpeg,
             backgroundColor: '#FFFFFF',
-            quality: 88,
+            quality: quality,
           );
           c.complete(img?.bytes);
         } finally {
@@ -182,7 +182,7 @@ class PdfPane extends StatefulWidget {
     required this.onActivate,
     required this.onChanged,
     this.onTouch,
-    this.onPageTap,
+    this.onDoubleTap,
     this.initialPage,
   });
 
@@ -194,9 +194,8 @@ class PdfPane extends StatefulWidget {
   /// Sayfaya her dokunuldugunda (menuleri gizlemek icin).
   final VoidCallback? onTouch;
 
-  /// Sayfaya kisa bir dokunus olunca. true donerse dokunus menuleri acmak icin
-  /// harcanmistir: nokta konmaz, silgi silmez.
-  final bool Function()? onPageTap;
+  /// Sayfaya cift dokunulunca (uc dokunusta cagrilmaz).
+  final VoidCallback? onDoubleTap;
   final int? initialPage;
 
   @override
@@ -231,6 +230,12 @@ class PdfPaneState extends State<PdfPane> {
   int _visLast = -1;
   double _dpr = 2;
 
+  // Kaydirma / yakinlastirma sirasinda sadece hizli dusuk cozunurluk cizilir,
+  // hareket durunca (kisa bir bekleyisten sonra) keskin surum uretilir.
+  Timer? _idleTimer;
+  bool _moving = false;
+  double _lastScaleSeen = 1;
+
   int currentPage = 0;
   int? _pendingJump;
   Tool _seenTool = Tool.hand;
@@ -243,6 +248,9 @@ class PdfPaneState extends State<PdfPane> {
   Stroke? _live;
   int _liveKey = 0;
   bool _snapped = false;
+  int _snapKind = 0; // 1 = duz cizgi, 2 = elips
+  Offset _holdAnchor = Offset.zero;
+  bool _hlWarned = false;
   Timer? _holdTimer;
   final ValueNotifier<int> _liveTick = ValueNotifier<int>(0);
 
@@ -251,6 +259,7 @@ class PdfPaneState extends State<PdfPane> {
   Offset? _eraseStart;
   bool _erasing = false;
   bool _tapErased = false;
+  bool _erasedMark = false;
 
   // Dokunus algilama
   int? _tapPointer;
@@ -338,6 +347,7 @@ class PdfPaneState extends State<PdfPane> {
       session!.release();
     }
     _dotTimer?.cancel();
+    _idleTimer?.cancel();
     _tc.removeListener(_onTransform);
     _tc.dispose();
     _liveTick.dispose();
@@ -488,6 +498,16 @@ class PdfPaneState extends State<PdfPane> {
     return Matrix4(s, 0, 0, 0, 0, s, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1);
   }
 
+  /// Sayfa kucukken ortalar, buyukken ekran disina tasmasini engeller.
+  void _normalizeView() {
+    if (_viewport.isEmpty || _items.isEmpty) return;
+    final m = _tc.value.storage;
+    final f = _matrix(m[0], Offset(m[12], m[13])).storage;
+    if ((f[12] - m[12]).abs() > 0.01 || (f[13] - m[13]).abs() > 0.01) {
+      _tc.value = Matrix4.fromList(f);
+    }
+  }
+
   void _zoomTo(double ns, Offset focal) {
     ns = ns.clamp(minScale, maxScale).toDouble();
     final scene = _tc.toScene(focal);
@@ -495,6 +515,34 @@ class PdfPaneState extends State<PdfPane> {
   }
 
   void zoomBy(double f) => _zoomTo(_scale * f, _viewport.center(Offset.zero));
+
+  /// Mevcut yakinlastirma (1 = sayfa ekran genisligine sigar).
+  double get zoom => _scale;
+
+  /// Yakinlastirma degisince haber verir (menudeki gosterge icin).
+  Listenable get zoomListenable => _tc;
+
+  void setZoom(double z) => _zoomTo(z, _viewport.center(Offset.zero));
+
+  /// Sayfayi ekran genisligine sigdirir.
+  void fitWidth() {
+    if (_items.isEmpty) return;
+    setZoom(1);
+    jumpToPage(currentPage);
+  }
+
+  /// Tum sayfayi (boyuna da) ekrana sigdirir; gerekirse kucultur.
+  void fitPage() {
+    if (_items.isEmpty || _viewport.isEmpty) return;
+    final idx = _pageItem[currentPage];
+    if (idx == null) return;
+    final r = _items[idx].rect;
+    final s = (_viewport.height / (r.height + _gap * 2))
+        .clamp(minScale, 1.0)
+        .toDouble();
+    _tc.value = _matrix(s, Offset(0, -(r.top - _gap) * s));
+    _onTransform();
+  }
 
   void jumpToPage(int p) {
     if (_items.isEmpty) return;
@@ -515,6 +563,7 @@ class PdfPaneState extends State<PdfPane> {
     final bottom = top + _viewport.height / s;
     final center = (top + bottom) / 2;
 
+    // Ogeler yukaridan asagi sirali; gorunur bolgeyi gectikten sonra dur.
     var first = -1, last = -1, cur = currentPage;
     var best = double.infinity;
     for (var i = 0; i < _items.length; i++) {
@@ -530,6 +579,7 @@ class PdfPaneState extends State<PdfPane> {
         best = d;
         cur = _items[i].page;
       }
+      if (r.top > bottom) break;
     }
     if (first < 0) {
       first = 0;
@@ -542,18 +592,38 @@ class PdfPaneState extends State<PdfPane> {
       setState(() => currentPage = cur);
       widget.onChanged();
     }
+
+    // Hareket sirasinda: sadece hizli dusuk cozunurluk. Durunca: keskin.
+    _moving = true;
+    _idleTimer?.cancel();
+    _idleTimer = Timer(const Duration(milliseconds: 170), () {
+      _moving = false;
+      if (mounted) _scheduleRender();
+    });
     _scheduleRender();
   }
 
   // --------------------------------------------------------------- render
 
-  double _needPx(int page) {
+  double _pagePx(int page) {
     final it = _items[_pageItem[page]!];
+    return rotationOf(page).isOdd ? it.rect.height : it.rect.width;
+  }
+
+  /// Keskin (hareket durunca) hedef genislik.
+  double _needPx(int page) {
     final s = _scale;
     final q = s < 1.6 ? 1.0 : (s < 3.2 ? 2.0 : 3.0);
-    final w = rotationOf(page).isOdd ? it.rect.height : it.rect.width;
-    return math.min(w * _dpr * q, 2400);
+    return math.min(_pagePx(page) * _dpr * q, 2400);
   }
+
+  /// Kaydirirken kullanilan hizli, dusuk cozunurluklu hedef.
+  double _lowPx(int page) {
+    return math.min(_pagePx(page) * _dpr * 0.55, 900);
+  }
+
+  int _prioLo = 0;
+  int _prioHi = -1;
 
   void _scheduleRender() {
     if (!ready || _items.isEmpty) return;
@@ -564,22 +634,26 @@ class PdfPaneState extends State<PdfPane> {
     }
     if (hi < 0) return;
     final n = _base.length;
-    _wantFirst = math.max(0, lo - 1);
-    _wantLast = math.min(n - 1, hi + 1);
+    _wantFirst = math.max(0, lo - 2);
+    _wantLast = math.min(n - 1, hi + 2);
+    _prioLo = lo;
+    _prioHi = hi;
+    // Pencere disina dusen eski istekleri at.
+    _queue.removeWhere((k, _) => k < _wantFirst || k > _wantLast);
     for (var p = lo; p <= hi; p++) {
-      final need = _needPx(p);
+      final need = _moving ? _lowPx(p) : _needPx(p);
       if ((_imgs[p]?.px ?? 0) < need * 0.9) _queue[p] = need;
     }
-    for (final p in [lo - 1, hi + 1]) {
-      if (p >= 0 && p < n && _imgs[p] == null) {
-        _queue[p] = math.min(_needPx(p), _layoutW * _dpr);
-      }
+    // Komsu sayfalar: dusuk cozunurlukle onceden hazirla.
+    for (final p in [hi + 1, lo - 1, hi + 2, lo - 2]) {
+      if (p >= 0 && p < n && _imgs[p] == null) _queue[p] = _lowPx(p);
     }
-    _imgs.removeWhere((k, _) => k < lo - 4 || k > hi + 4);
-    _pump(lo, hi);
+    // Uzaktaki sayfalarin resmini bellekten at.
+    _imgs.removeWhere((k, _) => k < lo - 3 || k > hi + 3);
+    _pump();
   }
 
-  Future<void> _pump(int lo, int hi) async {
+  Future<void> _pump() async {
     if (_rendering) return;
     final r = _r;
     if (r == null) return;
@@ -588,7 +662,7 @@ class PdfPaneState extends State<PdfPane> {
       while (_queue.isNotEmpty && mounted) {
         int p = _queue.keys.first;
         for (final k in _queue.keys) {
-          if (k >= lo && k <= hi) {
+          if (k >= _prioLo && k <= _prioHi) {
             p = k;
             break;
           }
@@ -596,8 +670,8 @@ class PdfPaneState extends State<PdfPane> {
         final px = _queue.remove(p)!;
         if (p < _wantFirst || p > _wantLast) continue;
         if ((_imgs[p]?.px ?? 0) >= px * 0.9) continue;
-        final bytes = await r.render(p, px);
-        if (bytes != null && mounted) {
+        final bytes = await r.render(p, px, quality: px > 1200 ? 85 : 80);
+        if (bytes != null && mounted && p >= _wantFirst && p <= _wantLast) {
           setState(() => _imgs[p] = _PageImg(bytes, px));
         }
       }
@@ -694,12 +768,6 @@ class PdfPaneState extends State<PdfPane> {
         e is PointerUpEvent;
     if (e.pointer == _tapPointer) _tapPointer = null;
 
-    // Menuler gizliyken kisa dokunus: menuleri ac (nokta / silme yapma).
-    var spent = false;
-    if (isTap && !_multi && _activePointers == 0) {
-      spent = widget.onPageTap?.call() ?? false;
-    }
-
     if (_pointers.containsKey(e.pointer)) {
       _pointers.remove(e.pointer);
       if (_multi) {
@@ -708,18 +776,9 @@ class PdfPaneState extends State<PdfPane> {
         } else if (_pointers.isEmpty) {
           _multi = false;
         }
-      } else if (spent) {
-        _dropGesture();
       } else {
         _endDraw(isTap: isTap);
       }
-    }
-
-    // Kaydirma modunda dokunus ayrica cift dokunusla yakinlastirmaya da
-    // sayilsin; diger araclarda sadece menuyu acmis olur.
-    if (spent && tools.tool != Tool.hand) {
-      _tapCount = 0;
-      return;
     }
 
     if (isTap && tools.tool == Tool.mark) {
@@ -735,17 +794,6 @@ class PdfPaneState extends State<PdfPane> {
     } else if (_tapCount > 0 && _activePointers == 0) {
       _tapCount = 0;
     }
-  }
-
-  /// Yarim kalan cizgiyi / silmeyi iptal eder (dokunus menuye harcandi).
-  void _dropGesture() {
-    _holdTimer?.cancel();
-    _live = null;
-    _eraseBefore = null;
-    _eraseStart = null;
-    _erasing = false;
-    _tapErased = false;
-    _liveTick.value++;
   }
 
   void _registerTap(Offset pos) {
@@ -772,9 +820,7 @@ class PdfPaneState extends State<PdfPane> {
       _tapTimer?.cancel();
       _tapTimer = Timer(const Duration(milliseconds: 280), () {
         _tapCount = 0;
-        if (mounted) {
-          _zoomTo(_scale > 1.2 || _scale < 0.95 ? 1 : 2.5, pos);
-        }
+        if (mounted) widget.onDoubleTap?.call();
       });
     } else if (_tapCount >= 3) {
       _tapTimer?.cancel();
@@ -805,6 +851,7 @@ class PdfPaneState extends State<PdfPane> {
       _eraseStart = scene;
       _erasing = false;
       _tapErased = false;
+      _erasedMark = false;
       _eraseBefore = {};
       return;
     }
@@ -833,6 +880,10 @@ class PdfPaneState extends State<PdfPane> {
     );
     _liveKey = it.key;
     _snapped = false;
+    _snapKind = 0;
+    _holdAnchor = pos;
+    _holdTimer?.cancel();
+    _holdTimer = Timer(const Duration(milliseconds: 550), _trySnap);
     _liveTick.value++;
   }
 
@@ -859,16 +910,30 @@ class PdfPaneState extends State<PdfPane> {
       return;
     }
     final s = _live;
-    if (s == null || _snapped) return;
+    if (s == null) return;
     final it = _itemForKey(_liveKey);
     if (it == null) return;
     final n = _normIn(scene, it);
+    if (_snapped) {
+      // Duz cizgiye donustuyse kalemi oynatinca cizginin ucu onu izler.
+      if (_snapKind == 1 && s.points.length == 2) {
+        s.points[1] = n;
+        _liveTick.value++;
+      }
+      return;
+    }
     final minStep = 0.8 / _scale / it.rect.width;
-    if ((n - s.points.last).distance < minStep) return;
-    s.points.add(n);
-    _liveTick.value++;
-    _holdTimer?.cancel();
-    _holdTimer = Timer(const Duration(milliseconds: 550), _trySnap);
+    if ((n - s.points.last).distance >= minStep) {
+      s.points.add(n);
+      _liveTick.value++;
+    }
+    // Basili tutma sayaci sadece kalem gercekten oynayinca sifirlanir; kalemin
+    // kucuk titremesi sayaci surekli sifirlayip donusumu engelliyordu.
+    if ((pos - _holdAnchor).distance > 7) {
+      _holdAnchor = pos;
+      _holdTimer?.cancel();
+      _holdTimer = Timer(const Duration(milliseconds: 550), _trySnap);
+    }
   }
 
   /// Kalemi basili tutunca cizgiyi duz cizgiye / elipse cevirir.
@@ -886,6 +951,7 @@ class PdfPaneState extends State<PdfPane> {
     final a = pts.first, b = pts.last;
     final chord = (b - a).distance;
     List<Offset>? res;
+    var kind = 0;
     if (chord > 0.8 * len) {
       var maxDev = 0.0;
       final d = b - a;
@@ -894,7 +960,10 @@ class PdfPaneState extends State<PdfPane> {
             ((p.dx - a.dx) * d.dy - (p.dy - a.dy) * d.dx).abs() / chord;
         maxDev = math.max(maxDev, dev);
       }
-      if (maxDev < 0.08 * chord) res = [a, b];
+      if (maxDev < 0.1 * chord) {
+        res = [a, b];
+        kind = 1;
+      }
     } else if (chord < 0.25 * len) {
       final box = _bboxOf([s.copyWith(pts)]).deflate(s.width / 2);
       final rx = box.width / 2, ry = box.height / 2;
@@ -906,7 +975,8 @@ class PdfPaneState extends State<PdfPane> {
           err += (math.sqrt(dx * dx + dy * dy) - 1).abs();
         }
         err /= pts.length;
-        if (err < 0.18) {
+        if (err < 0.22) {
+          kind = 2;
           res = [
             for (var k = 0; k <= 64; k++)
               Offset(c.dx + rx * math.cos(k / 64 * 2 * math.pi),
@@ -920,6 +990,7 @@ class PdfPaneState extends State<PdfPane> {
       ..clear()
       ..addAll(res);
     _snapped = true;
+    _snapKind = kind;
     HapticFeedback.selectionClick();
     _liveTick.value++;
   }
@@ -933,7 +1004,7 @@ class PdfPaneState extends State<PdfPane> {
       final tapAt = _eraseStart;
       if (isTap && !_erasing && tapAt != null && _eraseBefore != null) {
         _eraseAt(tapAt);
-        _tapErased = _eraseBefore!.isNotEmpty;
+        _tapErased = _eraseBefore!.isNotEmpty || _erasedMark;
       }
       final before = _eraseBefore;
       _eraseBefore = null;
@@ -973,6 +1044,21 @@ class PdfPaneState extends State<PdfPane> {
         session!.changed();
         _liveTick.value++;
         return;
+      }
+      // Neden kelimeye oturmadigini bir kez soyle (bos alana cizmekten ayir).
+      if (!_hlWarned) {
+        String? why;
+        if (textLoading) {
+          why = 'Akıllı fosforlu: yazı hazırlanıyor, birkaç saniye bekle';
+        } else if (!hasTextIndex) {
+          why = 'Akıllı fosforlu: bu PDF\'de seçilebilir yazı yok (taranmış olabilir)';
+        } else if (_pageText(_liveKey) == null) {
+          why = 'Akıllı fosforlu: bu sayfanın yazısı okunamadı';
+        }
+        if (why != null) {
+          _hlWarned = true;
+          tools.say(why);
+        }
       }
     }
     ink.addStroke(_liveKey, s);
@@ -1032,8 +1118,19 @@ class PdfPaneState extends State<PdfPane> {
     final px = eraserSizes[settings.eraserSizeIdx] / 2 +
         (settings.eraserWhole ? 6.0 : 0.0);
     final r = px / _scale / it.rect.width;
-    final changed = ink.eraseAt(it.key, n, r,
+    var changed = ink.eraseAt(it.key, n, r,
         whole: settings.eraserWhole, before: before, recent: tools.recent);
+    // Soru isaretleri (dogru / yanlis / bos / yildiz) de silgiyle kalkar.
+    final marks = ink.markers[it.key];
+    if (marks != null && marks.isNotEmpty) {
+      final hit = _markSize * 0.6 + r;
+      final gone = marks.where((m) => (m.pos - n).distance < hit).toList();
+      for (final m in gone) {
+        ink.removeMarker(it.key, m);
+        changed = true;
+        _erasedMark = true;
+      }
+    }
     if (changed) setState(() => session!.rev++);
   }
 
@@ -1261,12 +1358,12 @@ class PdfPaneState extends State<PdfPane> {
     final list = ink.marks(it.key);
     for (var i = 0; i < list.length; i++) {
       if ((list[i].pos - n).distance < _markSize * 0.7) {
-        list.removeAt(i);
+        ink.removeMarker(it.key, list[i]);
         session!.changed();
         return;
       }
     }
-    list.add(Marker(n, tools.markType));
+    ink.addMarker(it.key, Marker(n, tools.markType));
     session!.changed();
   }
 
@@ -1851,29 +1948,43 @@ class PdfPaneState extends State<PdfPane> {
               constrained: false,
               minScale: minScale,
               maxScale: maxScale,
-              onInteractionEnd: (_) {
-                // Sayfa kucukken ortala, buyukken sinirlarin icinde tut.
-                final m = _tc.value.storage;
-                if (_viewport.isEmpty) return;
-                _tc.value = _matrix(m[0], Offset(m[12], m[13]));
-              },
+              onInteractionUpdate: (_) => _normalizeView(),
+              onInteractionEnd: (_) => _normalizeView(),
               panEnabled: !drawing || tools.tapOnly,
               scaleEnabled: (!drawing || tools.tapOnly) && !isDesktop,
-              boundaryMargin: EdgeInsets.zero,
+              // Sinirsiz: InteractiveViewer sayfayi ekrandan kucuk yapmayi
+              // engellemesin; sinirlari _normalizeView tutar.
+              boundaryMargin: const EdgeInsets.all(double.infinity),
               child: SizedBox(
                 width: _layoutW,
                 height: _totalH,
                 child: Stack(
                   children: [
-                    for (var i = 0; i < _items.length; i++)
+                    // Ekran disi sayfalar icin ucuz, tek katmanli beyaz zemin.
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: RepaintBoundary(
+                          child: CustomPaint(painter: _PlaceholderPainter(this)),
+                        ),
+                      ),
+                    ),
+                    // Sadece gorunen sayfanin yakinindaki kutular uretilir.
+                    for (var i = math.max(0, _visFirst - 6);
+                        i <= math.min(_items.length - 1, _visLast + 6);
+                        i++)
                       Positioned.fromRect(
+                        key: ValueKey<int>(_items[i].key),
                         rect: _items[i].rect,
-                        child: _buildItem(_items[i],
-                            i >= _visFirst - 2 && i <= _visLast + 2),
+                        child: RepaintBoundary(
+                          child: _buildItem(_items[i],
+                              i >= _visFirst - 2 && i <= _visLast + 2),
+                        ),
                       ),
                     Positioned.fill(
                       child: IgnorePointer(
-                        child: CustomPaint(painter: _LivePainter(this)),
+                        child: RepaintBoundary(
+                          child: CustomPaint(painter: _LivePainter(this)),
+                        ),
                       ),
                     ),
                   ],
@@ -1913,13 +2024,18 @@ class PdfPaneState extends State<PdfPane> {
                 fit: BoxFit.fill,
                 gaplessPlayback: true,
                 filterQuality: FilterQuality.medium,
+                // Gereginden buyuk resmi (uzaklasinca) kucuk cozerek bellegi ve
+                // cizim yukunu azalt.
+                cacheWidth: img.px > _needPx(it.page) * 1.25
+                    ? _needPx(it.page).round()
+                    : null,
               ),
             )
           : const Center(
               child: SizedBox(
                 width: 22,
                 height: 22,
-                child: CircularProgressIndicator(strokeWidth: 2),
+                child: CircularProgressIndicator(strokeWidth: 2, value: 0.25),
               ),
             ));
     }
@@ -2005,12 +2121,37 @@ class PdfPaneState extends State<PdfPane> {
             ? Border.all(color: const Color(0x553B6EA8), width: 1.5)
             : null,
         boxShadow: const [
-          BoxShadow(color: Color(0x22000000), blurRadius: 4, offset: Offset(0, 1)),
+          BoxShadow(color: Color(0x2E000000), blurRadius: 14, offset: Offset(0, 4)),
         ],
       ),
       child: content,
     );
   }
+}
+
+/// Henuz resmi olmayan / ekran disi sayfalar icin beyaz zemin.
+class _PlaceholderPainter extends CustomPainter {
+  _PlaceholderPainter(this.st) : super(repaint: st._tc);
+  final PdfPaneState st;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final vp = st._viewport;
+    if (vp.isEmpty || st._items.isEmpty) return;
+    final s = st._scale;
+    final top = -st._tc.value.storage[13] / s;
+    final bottom = top + vp.height / s;
+    final paint = Paint()
+      ..color = settings.readMode == 2 ? const Color(0xFF121212) : Colors.white;
+    for (final it in st._items) {
+      if (it.rect.bottom < top) continue;
+      if (it.rect.top > bottom) break;
+      canvas.drawRect(it.rect, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PlaceholderPainter old) => true;
 }
 
 /// Cizilmekte olan cizgi, bekleyen noktalar, kement ve secim.

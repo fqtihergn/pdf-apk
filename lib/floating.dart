@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'ai.dart';
 import 'settings.dart';
 import 'tools.dart';
 
@@ -39,8 +40,8 @@ Widget eraserIcon(bool whole, {Color? color}) {
   );
 }
 
-/// Ekranda serbestce tasinabilen kucuk arac cubugu:
-/// kaydir, kalem, fosforlu, silgi, geri/ileri al, ekran alintisi.
+/// Ekranda serbestce tasinabilen kucuk arac cubugu: kaydir, kalem, silgi, ekran
+/// alintisi ve acilir "yapay zeka kisayollari" bolmesi.
 /// Ustundeki tutamaktan surukle; tutamaga dokunursan daralir / acilir.
 /// Bir Stack'in cocugu olmali (Positioned.fill dondurur).
 class FloatingTools extends StatefulWidget {
@@ -54,7 +55,7 @@ class FloatingTools extends StatefulWidget {
     required this.onUndo,
     required this.onRedo,
     required this.onSnip,
-    required this.onAi,
+    required this.onAiApp,
   });
 
   final ToolState tools;
@@ -65,7 +66,7 @@ class FloatingTools extends StatefulWidget {
   final VoidCallback onUndo;
   final VoidCallback onRedo;
   final VoidCallback onSnip;
-  final VoidCallback onAi;
+  final void Function(AiApp app) onAiApp;
 
   @override
   State<FloatingTools> createState() => _FloatingToolsState();
@@ -75,7 +76,9 @@ class _FloatingToolsState extends State<FloatingTools> {
   static const double _btnH = 38;
   static const double _gripH = 26;
   static const double _w = 44;
-  static const int _count = 8;
+
+  /// Yapay zeka kisayollari bolmesi acik mi (varsayilan kapali).
+  bool _aiOpen = false;
 
   double _frac(double v) => v < 0 ? 0.0 : (v > 1 ? 1.0 : v);
 
@@ -96,21 +99,21 @@ class _FloatingToolsState extends State<FloatingTools> {
   IconData _toolIcon(Tool t) {
     switch (t) {
       case Tool.pen:
-        return Icons.edit;
+        return Icons.edit_rounded;
       case Tool.highlighter:
-        return Icons.border_color;
+        return Icons.border_color_rounded;
       case Tool.eraser:
         return Icons.cleaning_services_outlined;
       case Tool.lasso:
-        return Icons.gesture;
+        return Icons.gesture_rounded;
       case Tool.textBox:
-        return Icons.text_fields;
+        return Icons.text_fields_rounded;
       case Tool.select:
-        return Icons.subject;
+        return Icons.subject_rounded;
       case Tool.mark:
         return Icons.check_circle_outline;
       case Tool.hand:
-        return Icons.pan_tool_outlined;
+        return Icons.pan_tool_alt_rounded;
     }
   }
 
@@ -120,7 +123,9 @@ class _FloatingToolsState extends State<FloatingTools> {
       child: LayoutBuilder(
         builder: (ctx, c) {
           final collapsed = settings.floatCollapsed;
-          final fullH = _gripH + _count * _btnH + 8;
+          // kaydir, kalem, silgi, alinti, yapay zeka dugmesi (+ acikken 3 kisayol)
+          final count = 5 + (_aiOpen ? 3 : 0);
+          final fullH = _gripH + count * _btnH + 8;
           final maxH = math.max(60.0, c.maxHeight - 8);
           final h = collapsed ? 44.0 : math.min(fullH, maxH);
           const w = _w;
@@ -186,6 +191,8 @@ class _FloatingToolsState extends State<FloatingTools> {
             padding: EdgeInsets.zero,
             minimumSize: const Size(36, 34),
             backgroundColor: selected ? cs.primaryContainer : null,
+            foregroundColor: selected ? cs.primary : null,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           ),
           icon: icon,
           onPressed: onTap,
@@ -193,11 +200,33 @@ class _FloatingToolsState extends State<FloatingTools> {
       );
     }
 
+    Widget aiBtn(AiApp a, String letter) {
+      return btn(
+        selected: false,
+        icon: CircleAvatar(
+          radius: 11,
+          backgroundColor: a.color,
+          child: Text(
+            letter,
+            style: const TextStyle(
+              fontSize: 11,
+              height: 1,
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        tip: a.label,
+        onTap: () => widget.onAiApp(a),
+      );
+    }
+
     final slot = widget.tools.penSlot;
     return Material(
-      elevation: 6,
+      elevation: 10,
+      shadowColor: const Color(0x66000000),
       color: cs.surface,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(24),
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
@@ -218,22 +247,15 @@ class _FloatingToolsState extends State<FloatingTools> {
                 children: [
                   btn(
                     selected: t == Tool.hand,
-                    icon: const Icon(Icons.pan_tool_outlined),
+                    icon: const Icon(Icons.pan_tool_alt_rounded),
                     tip: 'Kaydır',
                     onTap: () => widget.onTool(Tool.hand),
                   ),
                   btn(
                     selected: t == Tool.pen,
-                    icon: Icon(Icons.edit, color: Color(settings.pens[slot].color)),
+                    icon: Icon(Icons.edit_rounded, color: Color(settings.pens[slot].color)),
                     tip: 'Kalem ${slot + 1}',
                     onTap: () => widget.onPen(slot),
-                  ),
-                  btn(
-                    selected: t == Tool.highlighter,
-                    icon: Icon(Icons.border_color,
-                        color: Color(settings.hlColor | 0xFF000000)),
-                    tip: 'Fosforlu',
-                    onTap: () => widget.onTool(Tool.highlighter),
                   ),
                   btn(
                     selected: t == Tool.eraser,
@@ -245,28 +267,21 @@ class _FloatingToolsState extends State<FloatingTools> {
                   ),
                   btn(
                     selected: false,
-                    icon: const Icon(Icons.undo),
-                    tip: 'Geri al',
-                    onTap: widget.canUndo ? widget.onUndo : null,
-                  ),
-                  btn(
-                    selected: false,
-                    icon: const Icon(Icons.redo),
-                    tip: 'İleri al',
-                    onTap: widget.canRedo ? widget.onRedo : null,
-                  ),
-                  btn(
-                    selected: false,
-                    icon: const Icon(Icons.crop),
+                    icon: const Icon(Icons.crop_rounded),
                     tip: 'Ekran alıntısı (panoya kopyala)',
                     onTap: widget.onSnip,
                   ),
                   btn(
-                    selected: false,
-                    icon: const Icon(Icons.auto_awesome),
-                    tip: 'Gemini · Claude · ChatGPT',
-                    onTap: widget.onAi,
+                    selected: _aiOpen,
+                    icon: const Icon(Icons.auto_awesome_rounded),
+                    tip: 'Yapay zekâ kısayolları',
+                    onTap: () => setState(() => _aiOpen = !_aiOpen),
                   ),
+                  if (_aiOpen) ...[
+                    aiBtn(AiApp.gemini, 'G'),
+                    aiBtn(AiApp.claude, 'C'),
+                    aiBtn(AiApp.chatgpt, 'O'),
+                  ],
                 ],
               ),
             ),

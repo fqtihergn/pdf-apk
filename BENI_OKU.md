@@ -1,4 +1,4 @@
-# PDF Not 4.3
+# PDF Not 5.0
 
 PDF açıp üstüne kalemle yazma uygulaması.
 
@@ -29,6 +29,49 @@ Kırmızı çarpı çıkarsa: hatalı adıma tıkla, hata yazısını kopyalayı
 - Sağ üstteki sayı: sayfaya git. Çöp ikonu: o sayfadaki tüm yazıları siler.
 - Notlar otomatik kaydedilir. Kapatıp açınca da silinebilir/düzenlenebilir.
 
+## 5.0'da yeni (tasarım yenilendi)
+
+- **Yeni tasarım dili**: yeni renk paleti (açık ve koyu), yuvarlak köşeler, yumuşak gölgeler, sade tipografi, kenardan kenara (edge-to-edge) ekran.
+- **Kitaplık**: büyük başlık, yuvarlak arama kutusu, "Devam et" şeridi, klasör kartları ve PDF'lerin kapak resimli ızgarası. Her kartta okuma ilerleme çubuğu ve "Sayfa 12 / 40". Kapak resimleri bir kez üretilip saklanır. Karta uzun basınca ya da ⋯ düğmesine dokununca taşı/sil paneli açılır.
+- **Okuyucu üst çubuğu**: bulanık cam efektli, başlık ortada, sayfa sayısı hap şeklinde rozet.
+- **Okuyucu alt çubuğu**: kenardan kenara düz çubuk yerine ortada yüzen, yuvarlak, gölgeli araç çubuğu; seçili araç mavi yuvarlak vurgulu.
+- **Sayfa göstergesi**: kaydırırken sağda "12 / 40" baloncuğu çıkar. Baloncuğu dikey sürükleyerek hızlıca sayfa atlarsın.
+- **Sayfalar**: aralarındaki boşluk büyüdü, gölgeleri daha yumuşak. Açılış ve kapanışta yumuşak geçiş animasyonu.
+- Ikonlar yuvarlak uçlu sete geçti; yüzen araç kutusu ve paneller aynı stile uydu.
+
+## 4.9'da yeni
+
+- **Yeni menü**: üç nokta artık açılır liste değil; koyu, yuvarlak köşeli, ikon + etiketli karolardan oluşan sade bir panel (Gezin / Sayfa / Görünüm / Ayarlar). Açık olan ayarlar mavi vurgulu görünür.
+- **Sayfa boyutu**: menünün en üstünde. − / + düğmeleri, kaydırıcı (%25'e kadar küçültme), "Genişliğe sığdır", "Tüm sayfa" ve "%50" kısayolları.
+- **Daha akıcı kaydırma**: kaydırırken ve yakınlaştırırken sayfalar hızlı, düşük çözünürlükte çizilir; hareket durunca (yarım saniyeden kısa) keskin sürüm gelir. Yakındaki sayfalar önceden hazırlanır, ekrandan uzak sayfalar bellekten atılır, büyük resimler gereğinden büyük çözülmez.
+
+- **Düz çizgi / daire**: kalemi basılı tutunca dönüşüm artık kalemin küçük titremesinden etkilenmiyor. Düz çizgiye dönünce kalemi oynatarak çizginin ucunu istediğin yere getirebilirsin.
+- **Akıllı fosforlu**: yazı dizini boş çıktıysa artık kalıcı kaydedilmiyor (eskiden hata bir kez olunca hep bozuk kalabiliyordu), bir sonraki açılışta yeniden çıkarılır. Kelimeye oturmadığında nedenini bir kez ekranda yazar (yazı hazırlanıyor / taranmış PDF / sayfa okunamadı).
+
+## 4.8'de yeni
+
+- **Önizleme ekranı**: üç nokta menüsü > "Önizleme (tüm sayfalar)". Tüm sayfalar büyük, yuvarlak köşeli kartlarda görünür; açık olan sayfa mavi çerçeveli ve açılışta ona kaydırılır; sayfa numarası köşede rozet olarak durur; yer imi ve not simgeleri kartın üstünde görünür. Karta dokununca o sayfaya gider.
+
+## 4.6 ve 4.7'de yeni
+
+- **Başka uygulamadan PDF paylaşınca PDF Not da çıkar** (Paylaş menüsü ve "Birlikte aç"). Seçince PDF kitaplığa eklenir ve açılır. Aynı ad ve boyutta zaten varsa yenisini oluşturmaz, eskisini açar (notların durur).
+- Yüzen kutu: kaydır, kalem, silgi, alıntı ve ✨ (Gemini / Claude / ChatGPT açılır bölmesi).
+
+## 4.5'te yeni
+
+- **Çift dokunuş menüyü açar / kapatır.** Çift dokunuşla yakınlaştırma kapatıldı (yakınlaştırma için iki parmakla sıkıştır ya da + / − düğmeleri). Üç dokunuş yine kalem ↔ silgi.
+- **Yüzen kutu küçüldü**: sadece kalem, silgi ve ekran alıntısı var. Altındaki ✨ düğmesi Gemini / Claude / ChatGPT kısayollarını açılır bölmede gösterir (varsayılan kapalı). Kaydır, fosforlu, geri/ileri al alt çubukta durur.
+- **Soru işaretleri (doğru / yanlış / boş / yıldız) silgiyle silinir ve geri al tuşuyla geri alınır.**
+- **İşaret modu**: işaret aracını seçince alt çubukta dört tür düğmesi açılır, kutu açmadan tür değiştirirsin; seçim kalıcıdır.
+- **Pil**: yazarken sadece notu değişen sayfa yeniden çizilir; notlar her çizgiden sonra değil 3 sn sonra (ve uygulama arka plana giderken hemen) kaydedilir.
+
+## 4.4'te yeni
+
+- **Pil**: sayfa yüklenirken sürekli dönen göstergeler yüzünden uygulama boşta bile sürekli kare çiziyordu, durduruldu. Ayrıca her sayfa kendi katmanında çizilir, yazarken tüm sayfalar yeniden çizilmez. Ekran uyanık kalma ve sayfa kalitesi aynı.
+- **Küçültme**: sayfa artık gerçekten %25'e kadar küçülür (önceki sürümde sistem izin vermiyordu).
+- Tek dokunuşla menü açma kaldırıldı (not alırken bozuyordu). Menü yine üstteki ok tutamacıyla açılır.
+- Yapay zekâ butonları: hata olursa ekranda sebebi yazar. Serbest pencere (Samsung pop-up / freeform) açıksa küçük pencerede, ekran bölünmüşse yan pencerede açılır.
+
 ## 4.3'te yeni
 
 - **Karanlık mod**: Kitaplıktaki ve okuyucudaki üç nokta menüsünde "Karanlık mod" (Sistem → Açık → Koyu). Koyu seçilince hem uygulama hem PDF sayfaları kararır.
@@ -39,9 +82,6 @@ Kırmızı çarpı çıkarsa: hatalı adıma tıkla, hata yazısını kopyalayı
 
 - **Menüler artık sayfaya dokununca kapanmaz.** Sadece bir süre (varsayılan 10 sn) hiç dokunmazsan kapanır.
   Süre: üç nokta menüsü > "Menü kapanma süresi" (5 / 10 / 20 / 40 sn).
-  Menüler gizliyken **ekrana tek kez dokunman yeterli**, yukarı uzanmana gerek yok
-  (yazı yazmak dokunuştan ayırt edilir: çizgi çekersen menü açılmaz, nokta/kısa dokunuş açar).
-  Kalem/silgi açıkken menü açan dokunuş nokta koymaz, silmez.
 - **Yapay zekâ kısayolları** (Gemini · Claude · ChatGPT): ekran alıntısı alınca altta bir şerit çıkar,
   birine bas, uygulama açılır, alıntıyı yapıştır. Şerit 12 sn sonra kaybolur; her zaman da alt çubuktaki,
   yüzen araçlardaki ya da üç nokta menüsündeki yıldız (✨) simgesiyle ulaşılır.

@@ -41,66 +41,165 @@ jobs:
 
           import android.content.ClipData
           import android.content.ClipboardManager
+          import android.app.ActivityOptions
           import android.content.Context
           import android.content.Intent
+          import android.graphics.Rect
           import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.OpenableColumns
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
           import io.flutter.plugin.common.MethodChannel
           import java.io.File
 
           class MainActivity : FlutterActivity() {
+              private var channel: MethodChannel? = null
+              private var pendingPdf: String? = null
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  handleShare(intent, false)
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  handleShare(intent, true)
+              }
+
+              // Baska uygulamadan "Paylas" / "Birlikte ac" ile gelen PDF'i
+              // gecici klasore kopyalar, yolunu Dart'a verir.
+              private fun handleShare(i: Intent?, live: Boolean) {
+                  if (i == null) return
+                  var uri: Uri? = null
+                  if (i.action == Intent.ACTION_VIEW) {
+                      uri = i.data
+                  } else if (i.action == Intent.ACTION_SEND) {
+                      uri = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                  }
+                  if (uri == null) return
+                  i.action = null
+                  val path = copyShared(uri) ?: return
+                  if (live) {
+                      channel?.invokeMethod("sharedPdf", path)
+                  } else {
+                      pendingPdf = path
+                  }
+              }
+
+              private fun copyShared(uri: Uri): String? {
+                  try {
+                      var name = "paylasilan.pdf"
+                      if (uri.scheme == "content") {
+                          contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                              if (c.moveToFirst()) {
+                                  val n = c.getString(0)
+                                  if (n != null && n.isNotEmpty()) name = n
+                              }
+                          }
+                      } else {
+                          val seg = uri.lastPathSegment
+                          if (seg != null && seg.isNotEmpty()) name = seg
+                      }
+                      name = name.replace('/', '_').replace('\\', '_')
+                      if (!name.lowercase().endsWith(".pdf")) name = name + ".pdf"
+                      val dir = File(cacheDir, "shared")
+                      dir.mkdirs()
+                      dir.listFiles()?.forEach { it.delete() }
+                      val out = File(dir, name)
+                      val ins = contentResolver.openInputStream(uri) ?: return null
+                      ins.use { input -> out.outputStream().use { o -> input.copyTo(o) } }
+                      return out.absolutePath
+                  } catch (e: Throwable) {
+                      return null
+                  }
+              }
+
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
-                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pdf_not/clipboard")
-                      .setMethodCallHandler { call, result ->
-                          if (call.method == "copyImage") {
-                              try {
-                                  val bytes = call.arguments as ByteArray
-                                  val dir = File(cacheDir, "clip")
-                                  dir.mkdirs()
-                                  dir.listFiles()?.forEach { it.delete() }
-                                  val f = File(dir, "alinti_" + System.currentTimeMillis() + ".png")
-                                  f.writeBytes(bytes)
-                                  val uri = Uri.parse("content://" + packageName + ".clip/" + f.name)
-                                  val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                  cm.setPrimaryClip(ClipData.newUri(contentResolver, "Alinti", uri))
-                                  result.success(true)
-                              } catch (e: Exception) {
-                                  result.success(false)
-                              }
-                          } else if (call.method == "openApp") {
-                              val pkg = call.argument<String>("pkg") ?: ""
-                              val url = call.argument<String>("url") ?: ""
-                              result.success(openAi(pkg, url))
-                          } else {
-                              result.notImplemented()
+                  val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pdf_not/clipboard")
+                  channel = ch
+                  ch.setMethodCallHandler { call, result ->
+                      if (call.method == "copyImage") {
+                          try {
+                              val bytes = call.arguments as ByteArray
+                              val dir = File(cacheDir, "clip")
+                              dir.mkdirs()
+                              dir.listFiles()?.forEach { it.delete() }
+                              val f = File(dir, "alinti_" + System.currentTimeMillis() + ".png")
+                              f.writeBytes(bytes)
+                              val uri = Uri.parse("content://" + packageName + ".clip/" + f.name)
+                              val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                              cm.setPrimaryClip(ClipData.newUri(contentResolver, "Alinti", uri))
+                              result.success(true)
+                          } catch (e: Exception) {
+                              result.success(false)
                           }
+                      } else if (call.method == "openApp") {
+                          val pkg = call.argument<String>("pkg") ?: ""
+                          val url = call.argument<String>("url") ?: ""
+                          result.success(openAi(pkg, url))
+                      } else if (call.method == "takeSharedPdf") {
+                          val p = pendingPdf
+                          pendingPdf = null
+                          result.success(p)
+                      } else {
+                          result.notImplemented()
                       }
+                  }
               }
 
               // Yapay zeka uygulamasini acar; kurulu degilse siteyi acar.
-              // Ekran bolunmusse (cift pencere) yan pencerede acilir.
-              private fun openAi(pkg: String, url: String): Boolean {
-                  val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+              // Cevap: "app", "web" ya da "hata: ..." (ekranda gosterilir).
+              // Ekran bolunmusse yan pencerede, serbest pencere (freeform /
+              // Samsung pop-up) aciksa kucuk pencerede acilir.
+              private fun openAi(pkg: String, url: String): String {
+                  var flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                  var opts: Bundle? = null
+                  try {
+                      if (Build.VERSION.SDK_INT >= 24 && isInMultiWindowMode) {
+                          flags = flags or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+                      }
+                      val dm = resources.displayMetrics
+                      val w = (dm.widthPixels * 0.48).toInt()
+                      val h = (dm.heightPixels * 0.72).toInt()
+                      val l = dm.widthPixels - w - 24
+                      val t = (dm.heightPixels * 0.2).toInt()
+                      opts = ActivityOptions.makeBasic().setLaunchBounds(Rect(l, t, l + w, t + h)).toBundle()
+                  } catch (e: Throwable) {
+                  }
+                  var last = ""
                   try {
                       val launch = packageManager.getLaunchIntentForPackage(pkg)
-                          ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+                      ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
                       launch.addFlags(flags)
+                      if (opts != null) startActivity(launch, opts) else startActivity(launch)
+                      return "app"
+                  } catch (e: Throwable) {
+                      last = e.toString()
+                  }
+                  try {
+                      val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+                      launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                       startActivity(launch)
-                      return true
-                  } catch (e: Exception) {
+                      return "app"
+                  } catch (e: Throwable) {
+                      last = e.toString()
                   }
-                  return try {
+                  try {
                       val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                      view.addFlags(flags)
+                      view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                       startActivity(view)
-                      true
-                  } catch (e: Exception) {
-                      false
+                      return "web"
+                  } catch (e: Throwable) {
+                      last = e.toString()
                   }
+                  return "hata: " + last
               }
           }
+
           KOTLIN_EOF
           cat > $D/ClipImageProvider.kt <<'KOTLIN_EOF'
           package com.kuzi.pdf_not
@@ -164,6 +263,8 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's|</application>|<provider android:name="com.kuzi.pdf_not.ClipImageProvider" android:authorities="com.kuzi.pdf_not.clip" android:exported="false" android:grantUriPermissions="true" /></application>|' $M
           grep -n "ClipImageProvider" $M
+          sed -i '0,/<\/activity>/s|</activity>|<intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:mimeType="application/pdf" /></intent-filter><intent-filter><action android:name="android.intent.action.SEND" /><category android:name="android.intent.category.DEFAULT" /><data android:mimeType="application/pdf" /></intent-filter></activity>|' $M
+          grep -c "application/pdf" $M
           sed -i 's|<application|<queries><package android:name="com.google.android.apps.bard" /><package android:name="com.anthropic.claude" /><package android:name="com.openai.chatgpt" /></queries>\n    <application|' $M
           grep -n "queries" $M
           ls $D

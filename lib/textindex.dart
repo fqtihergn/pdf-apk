@@ -122,16 +122,21 @@ class TextIndex {
       final len = await pdf.length();
       if (await cache.exists()) {
         final j = jsonDecode(await cache.readAsString()) as Map<String, dynamic>;
-        if ((j['len'] as num?)?.toInt() == len) {
+        if ((j['len'] as num?)?.toInt() == len && (j['v'] as num?)?.toInt() == 2) {
           return _fromRaw(j['pages'] as List);
         }
       }
       final bytes = await pdf.readAsBytes();
       final raw = await compute(_extractAll, bytes);
-      try {
-        await cache.parent.create(recursive: true);
-        await cache.writeAsString(jsonEncode({'len': len, 'pages': raw}));
-      } catch (_) {}
+      // Hic kelime cikmadiysa (hata ya da taranmis PDF) bos sonucu kalici
+      // yapma; bir sonraki acilista tekrar denensin.
+      final anyWords = raw.any((m) => (m['t'] as List).isNotEmpty);
+      if (anyWords) {
+        try {
+          await cache.parent.create(recursive: true);
+          await cache.writeAsString(jsonEncode({'v': 2, 'len': len, 'pages': raw}));
+        } catch (_) {}
+      }
       return _fromRaw(raw);
     } catch (_) {
       return null;

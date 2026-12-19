@@ -157,9 +157,13 @@ int scratchKey(int page) => -(page + 1);
 
 /// Geri al / ileri al: degisen sayfalarin onceki ve sonraki hali.
 class InkAction {
-  InkAction(this.before, this.after);
+  InkAction(this.before, this.after, {this.mBefore, this.mAfter});
   final Map<int, List<Stroke>> before;
   final Map<int, List<Stroke>> after;
+
+  /// Soru isaretleri icin (anahtar -> isaret listesi). Cizgi eylemlerinde null.
+  final Map<int, List<Marker>>? mBefore;
+  final Map<int, List<Marker>>? mAfter;
 }
 
 /// Bir PDF'in tum notlari.
@@ -205,6 +209,32 @@ class InkDoc {
     _undo.add(InkAction(before, after));
     if (_undo.length > 200) _undo.removeAt(0);
     _redo.clear();
+  }
+
+  /// Isaret listesinin degisimini geri alinabilir yapar.
+  void markerChange(int key, List<Marker> before, List<Marker> after) {
+    _undo.add(InkAction(
+      const <int, List<Stroke>>{},
+      const <int, List<Stroke>>{},
+      mBefore: {key: before},
+      mAfter: {key: after},
+    ));
+    if (_undo.length > 200) _undo.removeAt(0);
+    _redo.clear();
+  }
+
+  void addMarker(int key, Marker m) {
+    final list = marks(key);
+    final before = List<Marker>.of(list);
+    list.add(m);
+    markerChange(key, before, List<Marker>.of(list));
+  }
+
+  void removeMarker(int key, Marker m) {
+    final list = marks(key);
+    final before = List<Marker>.of(list);
+    list.remove(m);
+    markerChange(key, before, List<Marker>.of(list));
   }
 
   void addStroke(int p, Stroke s) {
@@ -310,16 +340,18 @@ class InkDoc {
     if (_undo.isEmpty) return {};
     final a = _undo.removeLast();
     a.before.forEach((p, l) => pages[p] = List.of(l));
+    a.mBefore?.forEach((k, l) => markers[k] = List.of(l));
     _redo.add(a);
-    return a.before.keys.toSet();
+    return <int>{...a.before.keys, ...?a.mBefore?.keys};
   }
 
   Set<int> redo() {
     if (_redo.isEmpty) return {};
     final a = _redo.removeLast();
     a.after.forEach((p, l) => pages[p] = List.of(l));
+    a.mAfter?.forEach((k, l) => markers[k] = List.of(l));
     _undo.add(a);
-    return a.after.keys.toSet();
+    return <int>{...a.after.keys, ...?a.mAfter?.keys};
   }
 
   Map<String, dynamic> toJson() {
@@ -459,9 +491,25 @@ void paintStroke(Canvas canvas, Stroke s, double scale) {
 /// Bir sayfanin kayitli cizgilerini cizer.
 class PageInkPainter extends CustomPainter {
   PageInkPainter(this.strokes, this.revision,
-      {this.exclude, this.texts = const [], this.outline = false});
+      {this.exclude, this.texts = const [], this.outline = false})
+      : sig = _signature(strokes, texts);
   final List<Stroke> strokes;
   final int revision;
+
+  /// Sayfanin cizgi + yazi kutusu icerigi. Sadece icerigi degisen sayfa yeniden
+  /// cizilir (her vurusta gorunen tum sayfalari cizmek pil yer).
+  final int sig;
+
+  static int _signature(List<Stroke> strokes, List<TextBox> texts) {
+    var h = strokes.length;
+    for (final s in strokes) {
+      h = Object.hash(h, identityHashCode(s));
+    }
+    for (final t in texts) {
+      h = Object.hash(h, t.text, t.pos.dx, t.pos.dy, t.color, t.size);
+    }
+    return h;
+  }
   final Set<Stroke>? exclude;
   final List<TextBox> texts;
   final bool outline;
@@ -491,7 +539,7 @@ class PageInkPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(PageInkPainter old) =>
-      old.revision != revision ||
+      old.sig != sig ||
       old.outline != outline ||
       !identical(old.strokes, strokes) ||
       !identical(old.exclude, exclude);

@@ -59,16 +59,23 @@ const MethodChannel _chan = MethodChannel('pdf_not/clipboard');
 /// Uygulamayi acar. Android'de kuruluysa uygulamayi, degilse tarayicida siteyi
 /// acar; ekran bolunmus (cift pencere) ise yan pencerede acilir. Windows'ta
 /// kucuk bir uygulama penceresinde (Chrome / Edge) acar.
-Future<bool> openAiApp(AiApp app) async {
+///
+/// Basariliysa null, degilse hata metni doner.
+Future<String?> openAiApp(AiApp app) async {
   try {
     if (Platform.isAndroid) {
-      final ok = await _chan.invokeMethod<bool>(
+      final r = await _chan.invokeMethod<String>(
           'openApp', <String, String>{'pkg': app.package, 'url': app.url});
-      return ok == true;
+      if (r == 'app' || r == 'web') return null;
+      return r ?? 'cevap yok';
     }
-    if (Platform.isWindows) return await _openWindows(app.url);
-  } catch (_) {}
-  return false;
+    if (Platform.isWindows) {
+      return await _openWindows(app.url) ? null : 'tarayici acilamadi';
+    }
+    return 'bu sistemde desteklenmiyor';
+  } catch (e) {
+    return e.toString();
+  }
 }
 
 String? _firstExisting(List<String> paths) {

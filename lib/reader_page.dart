@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' show FontFeature;
+import 'dart:ui' show FontFeature, ImageFilter;
 
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'ai.dart';
+import 'design.dart';
 import 'exporter.dart';
 import 'floating.dart';
 import 'ontop.dart';
@@ -82,6 +84,7 @@ class _ReaderPageState extends State<ReaderPage> {
 
   @override
   void dispose() {
+    _pillTimer?.cancel();
     tools.removeListener(_onTools);
     _swTimer?.cancel();
     _hideTimer?.cancel();
@@ -101,8 +104,28 @@ class _ReaderPageState extends State<ReaderPage> {
     if (mounted) setState(() {});
   }
 
+  // Kaydirirken beliren sayfa gostergesi (surukleyerek hizli atlanir).
+  bool _pillVisible = false;
+  bool _pillDrag = false;
+  int _lastPillPage = -1;
+  Timer? _pillTimer;
+
+  void _hidePillLater([int ms = 1400]) {
+    _pillTimer?.cancel();
+    _pillTimer = Timer(Duration(milliseconds: ms), () {
+      if (mounted && !_pillDrag) setState(() => _pillVisible = false);
+    });
+  }
+
   void _refresh() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final pn = _pane;
+    if (pn != null && pn.ready && pn.currentPage != _lastPillPage) {
+      _lastPillPage = pn.currentPage;
+      _pillVisible = true;
+      if (!_pillDrag) _hidePillLater();
+    }
+    setState(() {});
   }
 
   void _toast(String msg) {
@@ -155,15 +178,10 @@ class _ReaderPageState extends State<ReaderPage> {
     if (_barsVisible) _scheduleHide();
   }
 
-  /// Sayfaya kisa bir dokunus oldu (yazi / cizgi degil). Menuler gizliyse
-  /// aciriz ve true doneriz; boylece o dokunus nokta ya da silme sayilmaz.
-  /// Isaret ve yazi kutusu araclarinda dokunusun kendi isi var, acmayiz.
-  bool _onPageTap() {
-    if (!_autoBars || _snipping || _searching || _barsVisible) return false;
-    final t = tools.tool;
-    if (t == Tool.mark || t == Tool.textBox) return false;
-    _setBars(true);
-    return true;
+  /// Sayfaya cift dokunus: menuleri ac / kapa.
+  void _onDoubleTap() {
+    if (_snipping || _searching || _clean) return;
+    _setBars(!_barsVisible);
   }
 
   void _cycleHideTime() {
@@ -251,9 +269,9 @@ class _ReaderPageState extends State<ReaderPage> {
   Future<void> _openAi(AiApp app) async {
     _aiTimer?.cancel();
     if (_aiBar) setState(() => _aiBar = false);
-    final ok = await openAiApp(app);
+    final err = await openAiApp(app);
     if (!mounted) return;
-    if (!ok) _toast('${app.label} açılamadı');
+    if (err != null) _toast('${app.label} açılamadı: $err');
   }
 
   void _openAiSheet() {
@@ -316,7 +334,7 @@ class _ReaderPageState extends State<ReaderPage> {
                 IconButton(
                   tooltip: 'Kapat',
                   visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.close, color: Colors.white, size: 20),
+                  icon: const Icon(Icons.close_rounded, color: Colors.white, size: 20),
                   onPressed: () {
                     _aiTimer?.cancel();
                     setState(() => _aiBar = false);
@@ -372,7 +390,7 @@ class _ReaderPageState extends State<ReaderPage> {
                   ),
                   IconButton(
                     tooltip: 'Vazgeç',
-                    icon: const Icon(Icons.close, color: Colors.white),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
                     onPressed: _cancelSnip,
                   ),
                 ],
@@ -1071,9 +1089,11 @@ class _ReaderPageState extends State<ReaderPage> {
       case 1:
         return const Color(0xFFD9D2C3);
       case 2:
-        return const Color(0xFF202124);
+        return const Color(0xFF16171B);
       default:
-        return const Color(0xFFE6E8EB);
+        return Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF1B1C20)
+            : const Color(0xFFE9EBEF);
     }
   }
 
@@ -1106,7 +1126,7 @@ class _ReaderPageState extends State<ReaderPage> {
                 color: const Color(0x66000000),
                 shape: const CircleBorder(),
                 child: IconButton(
-                  icon: const Icon(Icons.fullscreen_exit, color: Colors.white),
+                  icon: const Icon(Icons.fullscreen_exit_rounded, color: Colors.white),
                   onPressed: () => _setClean(false),
                 ),
               ),
@@ -1141,6 +1161,7 @@ class _ReaderPageState extends State<ReaderPage> {
               bottom: 12,
               child: Center(child: _buildTextSelBar(pane!)),
             ),
+          if (ready && !_snipping) _buildPagePill(pane!),
           if (_autoBars) ..._buildAutoBars(pane, ready, bookmarked),
           if (settings.floatTools && !_snipping)
             FloatingTools(
@@ -1152,7 +1173,7 @@ class _ReaderPageState extends State<ReaderPage> {
               onUndo: () => _pane?.undo(),
               onRedo: () => _pane?.redo(),
               onSnip: _startSnip,
-              onAi: _openAiSheet,
+              onAiApp: _openAi,
             ),
           if (_aiBar && !_snipping) _buildAiBar(),
           if (_snipping) ..._buildSnipLayer(),
@@ -1163,26 +1184,146 @@ class _ReaderPageState extends State<ReaderPage> {
     );
   }
 
+  /// Kaydirirken sagda beliren sayfa baloncugu; dikey surukleyince sayfa atlar.
+  Widget _buildPagePill(PdfPaneState pane) {
+    return Positioned.fill(
+      child: LayoutBuilder(
+        builder: (lctx, c) {
+          final n = pane.pageCount;
+          if (n < 2 || !c.hasBoundedHeight) return const SizedBox.shrink();
+          final top = MediaQuery.paddingOf(context).top + 70;
+          final span = math.max(1.0, c.maxHeight - top - 130);
+          final frac = pane.currentPage / (n - 1);
+          final y = top + span * frac;
+          double fracAt(Offset g) {
+            final box = lctx.findRenderObject() as RenderBox;
+            return ((box.globalToLocal(g).dy - top) / span)
+                .clamp(0.0, 1.0)
+                .toDouble();
+          }
+
+          return Stack(
+            children: [
+              Positioned(
+                right: 10,
+                top: y - 17,
+                child: IgnorePointer(
+                  ignoring: !_pillVisible,
+                  child: AnimatedOpacity(
+                    opacity: _pillVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 180),
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onVerticalDragStart: (_) {
+                        _pillDrag = true;
+                        _pillTimer?.cancel();
+                      },
+                      onVerticalDragUpdate: (d) {
+                        pane.jumpToPage((fracAt(d.globalPosition) * (n - 1)).round());
+                      },
+                      onVerticalDragEnd: (_) {
+                        _pillDrag = false;
+                        _hidePillLater(900);
+                      },
+                      onVerticalDragCancel: () {
+                        _pillDrag = false;
+                        _hidePillLater(900);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xE6202226),
+                          borderRadius: BorderRadius.circular(18),
+                          boxShadow: const [
+                            BoxShadow(
+                                color: Color(0x33000000),
+                                blurRadius: 10,
+                                offset: Offset(0, 3)),
+                          ],
+                        ),
+                        child: Text(
+                          '${pane.currentPage + 1} / $n',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _barBg() {
+    final b = Theme.of(context).brightness;
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: ColoredBox(color: surfaceFor(b).withOpacity(0.84)),
+      ),
+    );
+  }
+
   PreferredSizeWidget _buildTopBar(
       PdfPaneState? pane, bool ready, bool bookmarked) {
     if (_searching && ready) return _buildSearchBar(pane!);
+    final cs = Theme.of(context).colorScheme;
     return AppBar(
+      flexibleSpace: _barBg(),
+      automaticallyImplyLeading: false,
+      leading: IconButton(
+        tooltip: 'Geri',
+        icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+        onPressed: () => Navigator.maybePop(context),
+      ),
       title: Text(displayName(_panes[_active].file.path),
           maxLines: 1, overflow: TextOverflow.ellipsis),
       actions: [
         if (ready)
-          TextButton(
-            onPressed: _goToPageDialog,
-            child: Text('${pane!.currentPage + 1} / ${pane!.pageCount}'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+            child: Material(
+              color: cs.primaryContainer,
+              shape: const StadiumBorder(),
+              child: InkWell(
+                customBorder: const StadiumBorder(),
+                onTap: _goToPageDialog,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Center(
+                    child: Text(
+                      '${pane!.currentPage + 1} / ${pane!.pageCount}',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onPrimaryContainer,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
         IconButton(
           tooltip: 'Ara',
-          icon: const Icon(Icons.search),
+          icon: const Icon(Icons.search_rounded),
           onPressed: ready ? _startSearch : null,
         ),
         IconButton(
           tooltip: 'Yer imi',
-          icon: Icon(bookmarked ? Icons.bookmark : Icons.bookmark_border),
+          icon: Icon(bookmarked
+              ? Icons.bookmark_rounded
+              : Icons.bookmark_border_rounded),
           onPressed: ready ? pane!.toggleBookmark : null,
         ),
         _buildMenu(pane, ready),
@@ -1220,7 +1361,7 @@ class _ReaderPageState extends State<ReaderPage> {
         curve: Curves.easeOut,
         left: 0,
         right: 0,
-        bottom: show ? 0.0 : -(56 + botPad + 12),
+        bottom: show ? 0.0 : -(110 + botPad),
         child: IgnorePointer(
           ignoring: !show,
           child: Listener(
@@ -1248,7 +1389,7 @@ class _ReaderPageState extends State<ReaderPage> {
                     color: const Color(0x66000000),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(Icons.keyboard_arrow_down,
+                  child: const Icon(Icons.keyboard_arrow_down_rounded,
                       size: 18, color: Colors.white),
                 ),
               ),
@@ -1278,8 +1419,9 @@ class _ReaderPageState extends State<ReaderPage> {
   PreferredSizeWidget _buildSearchBar(PdfPaneState pane) {
     final total = pane.hits.length;
     return AppBar(
+      flexibleSpace: _barBg(),
       leading: IconButton(
-        icon: const Icon(Icons.arrow_back),
+        icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
         onPressed: _stopSearch,
       ),
       title: TextField(
@@ -1310,12 +1452,12 @@ class _ReaderPageState extends State<ReaderPage> {
           ),
         IconButton(
           tooltip: 'Önceki',
-          icon: const Icon(Icons.keyboard_arrow_up),
+          icon: const Icon(Icons.keyboard_arrow_up_rounded),
           onPressed: total > 0 ? () => pane.stepHit(-1) : null,
         ),
         IconButton(
           tooltip: 'Sonraki',
-          icon: const Icon(Icons.keyboard_arrow_down),
+          icon: const Icon(Icons.keyboard_arrow_down_rounded),
           onPressed: total > 0 ? () => pane.stepHit(1) : null,
         ),
       ],
@@ -1333,17 +1475,17 @@ class _ReaderPageState extends State<ReaderPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             TextButton.icon(
-              icon: const Icon(Icons.copy),
+              icon: const Icon(Icons.copy_rounded),
               label: const Text('Kopyala'),
               onPressed: pane.copyTextSel,
             ),
             TextButton.icon(
-              icon: const Icon(Icons.border_color),
+              icon: const Icon(Icons.border_color_rounded),
               label: const Text('Vurgula'),
               onPressed: pane.highlightTextSel,
             ),
             IconButton(
-              icon: const Icon(Icons.close),
+              icon: const Icon(Icons.close_rounded),
               onPressed: pane.clearTextSel,
             ),
           ],
@@ -1353,159 +1495,356 @@ class _ReaderPageState extends State<ReaderPage> {
   }
 
   Widget _buildMenu(PdfPaneState? pane, bool ready) {
-    PopupMenuItem<String> item(String v, IconData icon, String text) =>
-        PopupMenuItem<String>(
-          value: v,
-          child: Row(children: [
-            Icon(icon, size: 20),
-            const SizedBox(width: 12),
-            Flexible(child: Text(text)),
-          ]),
-        );
-    final p = ready ? pane!.currentPage : 0;
-    return PopupMenuButton<String>(
-      onSelected: (v) {
-        final pn = _pane;
-        switch (v) {
-          case 'cols':
-            if (pn != null) pn.setCols(pn.cols == 1 ? 2 : 1);
-            _refresh();
-            break;
-          case 'grid':
-            _openGrid();
-            break;
-          case 'side':
-            _scaffold.currentState?.openDrawer();
-            break;
-          case 'scratch':
-            if (pn != null) pn.toggleScratch(pn.currentPage);
-            break;
-          case 'rotate':
-            if (pn != null) pn.rotatePage(pn.currentPage);
-            break;
-          case 'split':
-            if (_panes.length > 1) {
-              _closePane(_active == 0 ? 1 : 0);
-            } else {
-              _openSplit();
-            }
-            break;
-          case 'focus':
-            _toggleFocus();
-            break;
-          case 'sw':
-            _toggleStopwatch();
-            break;
-          case 'marks':
-            _showMarks();
-            break;
-          case 'bm':
-            _showBookmarks();
-            break;
-          case 'hide':
-            tools.hideInk = !tools.hideInk;
-            tools.changed();
-            break;
-          case 'theme':
-            settings.setTheme((settings.themeMode + 1) % 3);
-            setState(() {});
-            tools.changed();
-            _toast('Karanlık mod: ${themeNames[settings.themeMode]}');
-            break;
-          case 'read':
-            _chooseReadMode();
-            break;
-          case 'rot':
-            _toggleRotLock();
-            break;
-          case 'top':
-            _toggleOnTop();
-            break;
-          case 'clean':
-            _setClean(true);
-            break;
-          case 'palm':
-            settings.palmGuard = !settings.palmGuard;
-            settings.save();
-            _refresh();
-            break;
-          case 'clear':
-            _clearPage();
-            break;
-          case 'search':
-            _startSearch();
-            break;
-          case 'export':
-            _export();
-            break;
-          case 'snip':
-            _startSnip();
-            break;
-          case 'autohide':
-            _toggleAutoHide();
-            break;
-          case 'hidetime':
-            _cycleHideTime();
-            break;
-          case 'ai':
-            _openAiSheet();
-            break;
-          case 'float':
-            _toggleFloat();
-            break;
+    return IconButton(
+      tooltip: 'Menü',
+      icon: const Icon(Icons.more_vert),
+      onPressed: _openMenuSheet,
+    );
+  }
+
+  void _menuAction(String v) {
+    final pn = _pane;
+    switch (v) {
+      case 'cols':
+        if (pn != null) pn.setCols(pn.cols == 1 ? 2 : 1);
+        _refresh();
+        break;
+      case 'grid':
+        _openGrid();
+        break;
+      case 'side':
+        _scaffold.currentState?.openDrawer();
+        break;
+      case 'scratch':
+        if (pn != null) pn.toggleScratch(pn.currentPage);
+        break;
+      case 'rotate':
+        if (pn != null) pn.rotatePage(pn.currentPage);
+        break;
+      case 'split':
+        if (_panes.length > 1) {
+          _closePane(_active == 0 ? 1 : 0);
+        } else {
+          _openSplit();
         }
+        break;
+      case 'focus':
+        _toggleFocus();
+        break;
+      case 'sw':
+        _toggleStopwatch();
+        break;
+      case 'marks':
+        _showMarks();
+        break;
+      case 'bm':
+        _showBookmarks();
+        break;
+      case 'hide':
+        tools.hideInk = !tools.hideInk;
+        tools.changed();
+        break;
+      case 'theme':
+        settings.setTheme((settings.themeMode + 1) % 3);
+        setState(() {});
+        tools.changed();
+        break;
+      case 'read':
+        _chooseReadMode();
+        break;
+      case 'rot':
+        _toggleRotLock();
+        break;
+      case 'top':
+        _toggleOnTop();
+        break;
+      case 'clean':
+        _setClean(true);
+        break;
+      case 'palm':
+        settings.palmGuard = !settings.palmGuard;
+        settings.save();
+        _refresh();
+        break;
+      case 'clear':
+        _clearPage();
+        break;
+      case 'search':
+        _startSearch();
+        break;
+      case 'export':
+        _export();
+        break;
+      case 'snip':
+        _startSnip();
+        break;
+      case 'autohide':
+        _toggleAutoHide();
+        break;
+      case 'hidetime':
+        _cycleHideTime();
+        break;
+      case 'ai':
+        _openAiSheet();
+        break;
+      case 'float':
+        _toggleFloat();
+        break;
+    }
+  }
+
+  /// Modern, koyu, yuvarlak kose menu paneli (ikon + etiket karolari).
+  void _openMenuSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: const Color(0x66000000),
+      constraints: const BoxConstraints(maxWidth: 560),
+      builder: (sheetCtx) {
+        return StatefulBuilder(builder: (ctx, setSheet) {
+          final pane = _pane;
+          final ready = pane != null && pane.ready;
+          final p = ready ? pane!.currentPage : 0;
+
+          void act(String v, {bool keepOpen = false}) {
+            if (!keepOpen) Navigator.pop(sheetCtx);
+            _menuAction(v);
+            if (keepOpen) setSheet(() {});
+          }
+
+          Widget tile(String v, IconData icon, String label,
+                  {bool active = false, bool keepOpen = false}) =>
+              _MenuTile(
+                icon: icon,
+                label: label,
+                active: active,
+                onTap: () => act(v, keepOpen: keepOpen),
+              );
+
+          Widget grid(List<Widget> t) => GridView.count(
+                crossAxisCount: 4,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 0.95,
+                padding: EdgeInsets.zero,
+                children: t,
+              );
+
+          Widget label(String t) => Padding(
+                padding: const EdgeInsets.fromLTRB(4, 16, 0, 8),
+                child: Text(
+                  t,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 1.1,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0x80FFFFFF),
+                  ),
+                ),
+              );
+
+          Widget chip(String t, VoidCallback f) => ActionChip(
+                label: Text(t, style: const TextStyle(fontSize: 12.5)),
+                onPressed: f,
+                visualDensity: VisualDensity.compact,
+                side: BorderSide.none,
+                backgroundColor: const Color(0x1FFFFFFF),
+              );
+
+          Widget zoomCard(PdfPaneState pn) => AnimatedBuilder(
+                animation: pn.zoomListenable,
+                builder: (_, __) {
+                  final z = pn.zoom.clamp(minScale, 3.0).toDouble();
+                  return Container(
+                    padding: const EdgeInsets.fromLTRB(4, 6, 4, 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0x14FFFFFF),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            IconButton(
+                              tooltip: 'Küçült',
+                              icon: const Icon(Icons.remove),
+                              onPressed: () => pn.zoomBy(1 / 1.25),
+                            ),
+                            Expanded(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Sayfa boyutu  %${(pn.zoom * 100).round()}',
+                                    style: const TextStyle(
+                                        fontSize: 12.5, color: Colors.white70),
+                                  ),
+                                  Slider(
+                                    value: z,
+                                    min: minScale,
+                                    max: 3.0,
+                                    onChanged: (v) => pn.setZoom(v),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Büyüt',
+                              icon: const Icon(Icons.add),
+                              onPressed: () => pn.zoomBy(1.25),
+                            ),
+                          ],
+                        ),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            chip('Genişliğe sığdır', pn.fitWidth),
+                            chip('Tüm sayfa', pn.fitPage),
+                            chip('%50', () => pn.setZoom(0.5)),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              );
+
+          return Theme(
+            data: ThemeData(
+              brightness: Brightness.dark,
+              useMaterial3: true,
+              colorSchemeSeed: const Color(0xFF4C8DF6),
+            ),
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(28),
+                  child: Material(
+                    color: const Color(0xF21C1D21),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.sizeOf(ctx).height * 0.82,
+                      ),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Center(
+                              child: Container(
+                                width: 36,
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: const Color(0x33FFFFFF),
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            if (ready) zoomCard(pane!),
+                            if (ready) ...[
+                              label('GEZİN'),
+                              grid([
+                                tile('grid', Icons.grid_view_rounded, 'Önizleme'),
+                                tile('side', Icons.view_sidebar_outlined,
+                                    'Sayfa listesi'),
+                                tile('search', Icons.search_rounded, 'Ara'),
+                                tile('bm', Icons.bookmarks_outlined, 'Yer imleri'),
+                                tile('marks', Icons.checklist, 'İşaretlerim'),
+                                tile('snip', Icons.crop_rounded, 'Alıntı'),
+                                tile('export', Icons.ios_share, 'Dışa aktar'),
+                                tile('ai', Icons.auto_awesome_rounded, 'Yapay zekâ'),
+                              ]),
+                              label('SAYFA'),
+                              grid([
+                                tile(
+                                    'cols',
+                                    pane!.cols == 1
+                                        ? Icons.view_column_outlined
+                                        : Icons.view_agenda_outlined,
+                                    pane!.cols == 1 ? 'İki sayfa' : 'Tek sayfa',
+                                    active: pane!.cols != 1,
+                                    keepOpen: true),
+                                tile('rotate', Icons.rotate_right, 'Döndür'),
+                                tile(
+                                    'scratch',
+                                    Icons.note_add_outlined,
+                                    'Not sayfası',
+                                    active: pane!.ink.openScratch.contains(p)),
+                                tile('clear', Icons.delete_sweep_outlined,
+                                    'Temizle'),
+                              ]),
+                            ],
+                            label('GÖRÜNÜM'),
+                            grid([
+                              tile(
+                                  'hide',
+                                  tools.hideInk
+                                      ? Icons.visibility
+                                      : Icons.visibility_off_outlined,
+                                  tools.hideInk ? 'Notları göster' : 'Notları gizle',
+                                  active: tools.hideInk,
+                                  keepOpen: true),
+                              tile('theme', Icons.dark_mode_outlined,
+                                  'Tema: ${themeNames[settings.themeMode]}',
+                                  keepOpen: true),
+                              tile('read', Icons.contrast,
+                                  'Okuma: ${readModeNames[settings.readMode]}'),
+                              tile('clean', Icons.fullscreen, 'Sade mod'),
+                              tile('focus', Icons.center_focus_strong_outlined,
+                                  'Odak modu',
+                                  active: _focus != null),
+                              tile('split', Icons.vertical_split_outlined,
+                                  'Bölünmüş ekran',
+                                  active: _panes.length > 1),
+                              tile('sw', Icons.timer_outlined, 'Kronometre',
+                                  active: _swVisible),
+                            ]),
+                            label('AYARLAR'),
+                            grid([
+                              tile('autohide', Icons.unfold_less,
+                                  'Menüyü otomatik gizle',
+                                  active: settings.autoHideBars, keepOpen: true),
+                              if (settings.autoHideBars)
+                                tile('hidetime', Icons.hourglass_bottom,
+                                    'Gizlenme: ${settings.barHideSecs} sn',
+                                    keepOpen: true),
+                              tile('float', Icons.widgets_outlined,
+                                  'Yüzen araçlar',
+                                  active: settings.floatTools, keepOpen: true),
+                              if (!isDesktop)
+                                tile('palm', Icons.back_hand_outlined,
+                                    'Avuç koruması',
+                                    active: settings.palmGuard, keepOpen: true),
+                              if (!isDesktop)
+                                tile(
+                                    'rot',
+                                    _rotLocked
+                                        ? Icons.screen_lock_rotation
+                                        : Icons.screen_rotation,
+                                    'Dönme kilidi',
+                                    active: _rotLocked,
+                                    keepOpen: true),
+                              if (Platform.isWindows)
+                                tile('top', Icons.push_pin_outlined, 'Hep üstte',
+                                    active: _onTop, keepOpen: true),
+                            ]),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        });
       },
-      itemBuilder: (_) => [
-        if (ready) ...[
-          item('cols', pane!.cols == 1 ? Icons.view_column : Icons.view_agenda,
-              pane!.cols == 1 ? 'İki sayfa yan yana' : 'Tek sayfa'),
-          item('grid', Icons.grid_view, 'Sayfa ızgarası'),
-          item('side', Icons.view_sidebar, 'Sayfa listesi'),
-          item(
-              'scratch',
-              Icons.note_add_outlined,
-              pane!.ink.openScratch.contains(p)
-                  ? 'Not sayfasını kapat'
-                  : 'Not sayfası aç'),
-          item('rotate', Icons.rotate_right, 'Bu sayfayı döndür'),
-          item('search', Icons.search, 'PDF içinde ara'),
-          item('snip', Icons.crop, 'Ekran alıntısı (panoya kopyala)'),
-          item('export', Icons.ios_share, 'Notlu PDF olarak dışa aktar'),
-        ],
-        item('split', Icons.vertical_split,
-            _panes.length > 1 ? 'Bölünmüş ekranı kapat' : 'Bölünmüş ekran'),
-        item('focus', Icons.center_focus_strong,
-            _focus != null ? 'Odak modunu kapat' : 'Odak modu'),
-        item('sw', Icons.timer_outlined,
-            _swVisible ? 'Kronometreyi kapat' : 'Kronometre'),
-        item('marks', Icons.checklist, 'İşaretlerim'),
-        item('bm', Icons.bookmarks_outlined, 'Yer imleri'),
-        item('hide', tools.hideInk ? Icons.visibility : Icons.visibility_off,
-            tools.hideInk ? 'Notları göster' : 'Notları gizle'),
-        item('theme', Icons.dark_mode_outlined,
-            'Karanlık mod: ${themeNames[settings.themeMode]}'),
-        item('read', Icons.contrast,
-            'Okuma modu: ${readModeNames[settings.readMode]}'),
-        if (!isDesktop)
-          item('rot', _rotLocked ? Icons.screen_lock_rotation : Icons.screen_rotation,
-              _rotLocked ? 'Döndürme kilidini aç' : 'Döndürmeyi kilitle'),
-        if (Platform.isWindows)
-          item('top', Icons.push_pin_outlined,
-              _onTop ? 'Hep üstte: açık' : 'Hep üstte'),
-        item('clean', Icons.fullscreen, 'Sade mod'),
-        item('autohide', Icons.unfold_less,
-            'Menüleri otomatik gizle: ${settings.autoHideBars ? 'açık' : 'kapalı'}'),
-        if (settings.autoHideBars)
-          item('hidetime', Icons.timer_outlined,
-              'Menü kapanma süresi: ${settings.barHideSecs} sn'),
-        item('ai', Icons.auto_awesome, 'Gemini · Claude · ChatGPT\'ye git'),
-        item('float', Icons.widgets_outlined,
-            settings.floatTools ? 'Yüzen araçları gizle' : 'Yüzen araçları göster'),
-        if (!isDesktop)
-          item('palm', Icons.back_hand_outlined,
-              'Avuç içi koruması: ${settings.palmGuard ? 'açık' : 'kapalı'}'),
-        item('clear', Icons.delete_sweep_outlined, 'Bu sayfayı temizle'),
-      ],
     );
   }
 
@@ -1521,7 +1860,7 @@ class _ReaderPageState extends State<ReaderPage> {
       },
       onChanged: _refresh,
       onTouch: _onPaneTouch,
-      onPageTap: _onPageTap,
+      onDoubleTap: _onDoubleTap,
     );
     if (_panes.length == 1) return pane;
     final st = spec.key.currentState;
@@ -1554,7 +1893,7 @@ class _ReaderPageState extends State<ReaderPage> {
                   padding: EdgeInsets.zero,
                   visualDensity: VisualDensity.compact,
                   iconSize: 18,
-                  icon: const Icon(Icons.close),
+                  icon: const Icon(Icons.close_rounded),
                   onPressed: () => _closePane(i),
                 ),
               ],
@@ -1709,7 +2048,7 @@ class _ReaderPageState extends State<ReaderPage> {
                     onTap: () => setState(() => _focus = null),
                     child: const Padding(
                       padding: EdgeInsets.all(5),
-                      child: Icon(Icons.close, color: Colors.white, size: 20),
+                      child: Icon(Icons.close_rounded, color: Colors.white, size: 20),
                     ),
                   ),
                 ],
@@ -1766,7 +2105,7 @@ class _ReaderPageState extends State<ReaderPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             TextButton.icon(
-              icon: const Icon(Icons.copy),
+              icon: const Icon(Icons.copy_rounded),
               label: const Text('Kopyala'),
               onPressed: pane.copySelection,
             ),
@@ -1801,6 +2140,9 @@ class _ReaderPageState extends State<ReaderPage> {
         visualDensity: VisualDensity.compact,
         style: IconButton.styleFrom(
           backgroundColor: selected ? cs.primaryContainer : null,
+          foregroundColor: selected ? cs.primary : null,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          minimumSize: const Size(44, 44),
         ),
         icon: icon,
         onPressed: onTap,
@@ -1809,42 +2151,47 @@ class _ReaderPageState extends State<ReaderPage> {
 
     Widget divider() => Container(
           width: 1,
-          height: 26,
-          margin: const EdgeInsets.symmetric(horizontal: 4),
+          height: 24,
+          margin: const EdgeInsets.symmetric(horizontal: 6),
           color: cs.outlineVariant,
         );
 
     final t = tools.tool;
     return SafeArea(
       top: false,
-      child: Material(
-        elevation: 8,
-        color: cs.surface,
-        child: SizedBox(
-          height: 56,
-          child: Center(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: Row(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 780),
+            child: Glass(
+              radius: 30,
+              opacity: 0.96,
+              child: SizedBox(
+                height: 60,
+                child: Center(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   btn(
                     selected: t == Tool.hand,
-                    icon: const Icon(Icons.pan_tool_outlined),
+                    icon: const Icon(Icons.pan_tool_alt_rounded),
                     tip: 'Kaydır',
                     onTap: () => tools.setTool(Tool.hand),
                   ),
                   for (var i = 0; i < 3; i++)
                     btn(
                       selected: t == Tool.pen && tools.penSlot == i,
-                      icon: Icon(Icons.edit, color: Color(settings.pens[i].color)),
+                      icon: Icon(Icons.edit_rounded, color: Color(settings.pens[i].color)),
                       tip: 'Kalem ${i + 1}',
                       onTap: () => _selectPen(i),
                     ),
                   btn(
                     selected: t == Tool.highlighter,
-                    icon: Icon(Icons.border_color,
+                    icon: Icon(Icons.border_color_rounded,
                         color: Color(settings.hlColor | 0xFF000000)),
                     tip: 'Fosforlu',
                     onTap: () => _selectTool(Tool.highlighter),
@@ -1859,7 +2206,7 @@ class _ReaderPageState extends State<ReaderPage> {
                   ),
                   btn(
                     selected: t == Tool.lasso,
-                    icon: const Icon(Icons.gesture),
+                    icon: const Icon(Icons.gesture_rounded),
                     tip: 'Seç (kement)',
                     onTap: () => _selectTool(Tool.lasso),
                   ),
@@ -1870,27 +2217,39 @@ class _ReaderPageState extends State<ReaderPage> {
                     tip: 'Soru işareti',
                     onTap: () => _selectTool(Tool.mark),
                   ),
+                  // İşaret modunda tür dört dokunuşla değişir, kutu açmaya gerek yok.
+                  if (t == Tool.mark)
+                    for (var i = 0; i < 4; i++)
+                      btn(
+                        selected: tools.markType == i,
+                        icon: Icon(markIcons[i], color: markColors[i]),
+                        tip: markNames[i],
+                        onTap: () {
+                          tools.markType = i;
+                          tools.changed();
+                        },
+                      ),
                   btn(
                     selected: t == Tool.textBox,
-                    icon: const Icon(Icons.text_fields),
+                    icon: const Icon(Icons.text_fields_rounded),
                     tip: 'Yazı kutusu',
                     onTap: () => _selectTool(Tool.textBox),
                   ),
                   btn(
                     selected: t == Tool.select,
-                    icon: const Icon(Icons.subject),
+                    icon: const Icon(Icons.subject_rounded),
                     tip: 'Metin seç / kopyala',
                     onTap: () => _selectTool(Tool.select),
                   ),
                   btn(
                     selected: _snipping,
-                    icon: const Icon(Icons.crop),
+                    icon: const Icon(Icons.crop_rounded),
                     tip: 'Ekran alıntısı (panoya kopyala)',
                     onTap: _startSnip,
                   ),
                   btn(
                     selected: false,
-                    icon: const Icon(Icons.auto_awesome),
+                    icon: const Icon(Icons.auto_awesome_rounded),
                     tip: 'Gemini · Claude · ChatGPT',
                     onTap: _openAiSheet,
                   ),
@@ -1898,26 +2257,26 @@ class _ReaderPageState extends State<ReaderPage> {
                   IconButton(
                     tooltip: 'Geri al',
                     visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.undo),
+                    icon: const Icon(Icons.undo_rounded),
                     onPressed: ready && pane!.ink.canUndo ? pane!.undo : null,
                   ),
                   IconButton(
                     tooltip: 'İleri al',
                     visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.redo),
+                    icon: const Icon(Icons.redo_rounded),
                     onPressed: ready && pane!.ink.canRedo ? pane!.redo : null,
                   ),
                   divider(),
                   IconButton(
                     tooltip: 'Uzaklaştır',
                     visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.zoom_out),
+                    icon: const Icon(Icons.zoom_out_rounded),
                     onPressed: ready ? () => pane!.zoomBy(1 / 1.3) : null,
                   ),
                   IconButton(
                     tooltip: 'Yakınlaştır',
                     visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.zoom_in),
+                    icon: const Icon(Icons.zoom_in_rounded),
                     onPressed: ready ? () => pane!.zoomBy(1.3) : null,
                   ),
                 ],
@@ -1926,7 +2285,10 @@ class _ReaderPageState extends State<ReaderPage> {
           ),
         ),
       ),
-    );
+    ),
+  ),
+),
+);
   }
 }
 
@@ -2070,27 +2432,168 @@ class _ThumbState extends State<_Thumb> {
   }
 }
 
-class _GridPage extends StatelessWidget {
+/// Onizleme: tum sayfalar buyuk kartlar halinde (Samsung onizlemesi gibi).
+/// Acik olan sayfa mavi cerceveli; dokunulan sayfaya gider.
+class _GridPage extends StatefulWidget {
   const _GridPage({required this.pane});
   final PdfPaneState pane;
 
   @override
+  State<_GridPage> createState() => _GridPageState();
+}
+
+class _GridPageState extends State<_GridPage> {
+  ScrollController? _sc;
+
+  @override
+  void dispose() {
+    _sc?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    const bg = Color(0xFF1B1B1F);
+    final pane = widget.pane;
     return Scaffold(
-      appBar: AppBar(title: const Text('Sayfalar')),
-      body: GridView.builder(
-        padding: const EdgeInsets.all(12),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 150,
-          childAspectRatio: 0.62,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        foregroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        title: const Text('Önizleme'),
+      ),
+      body: LayoutBuilder(
+        builder: (ctx, c) {
+          const pad = 12.0, gap = 12.0, aspect = 0.72;
+          final cols = math.max(2, ((c.maxWidth - pad * 2) / 230).floor());
+          final tw = (c.maxWidth - pad * 2 - (cols - 1) * gap) / cols;
+          final th = tw / aspect;
+          // Acilista acik olan sayfanin satirina kaydir.
+          _sc ??= ScrollController(
+            initialScrollOffset:
+                math.max(0.0, (pane.currentPage ~/ cols) * (th + gap) - th * 0.3),
+          );
+          return GridView.builder(
+            controller: _sc,
+            padding: const EdgeInsets.all(pad),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cols,
+              childAspectRatio: aspect,
+              mainAxisSpacing: gap,
+              crossAxisSpacing: gap,
+            ),
+            itemCount: pane.pageCount,
+            itemBuilder: (ctx, i) => _PreviewCard(
+              pane: pane,
+              index: i,
+              onTap: () => Navigator.pop(ctx, i),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _PreviewCard extends StatefulWidget {
+  const _PreviewCard(
+      {required this.pane, required this.index, required this.onTap});
+  final PdfPaneState pane;
+  final int index;
+  final VoidCallback onTap;
+
+  @override
+  State<_PreviewCard> createState() => _PreviewCardState();
+}
+
+class _PreviewCardState extends State<_PreviewCard> {
+  Uint8List? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.pane.thumb(widget.index).then((b) {
+      if (mounted && b != null) setState(() => _bytes = b);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pane = widget.pane;
+    final i = widget.index;
+    final current = pane.currentPage == i;
+    final notes = pane.ink.hasNotes(i);
+    final bm = pane.ink.bookmarks.contains(i);
+    const blue = Color(0xFF3B6EA8);
+    return GestureDetector(
+      onTap: widget.onTap,
+      child: Container(
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          color: const Color(0xFF2B2B30),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: current ? const Color(0xFF4C8DF6) : const Color(0xFF3A3A40),
+            width: current ? 3 : 1.5,
+          ),
         ),
-        itemCount: pane.pageCount,
-        itemBuilder: (ctx, i) => _Thumb(
-          pane: pane,
-          index: i,
-          onTap: () => Navigator.pop(ctx, i),
+        child: Stack(
+          children: [
+            Center(
+              child: AspectRatio(
+                aspectRatio: pane.pageAspect(i),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: ColoredBox(
+                    color: Colors.white,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (_bytes != null)
+                          RotatedBox(
+                            quarterTurns: pane.rotationOf(i),
+                            child: Image.memory(_bytes!, fit: BoxFit.fill),
+                          ),
+                        if (bm)
+                          const Positioned(
+                            top: 2,
+                            left: 2,
+                            child: Icon(Icons.bookmark,
+                                color: Color(0xFFD32F2F), size: 20),
+                          ),
+                        if (notes)
+                          const Positioned(
+                            top: 2,
+                            right: 2,
+                            child: Icon(Icons.edit_note, color: blue, size: 22),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 4,
+              bottom: 4,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: current ? const Color(0xFF4C8DF6) : const Color(0xCC000000),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '${i + 1}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -2147,6 +2650,55 @@ class _ColorDot extends StatelessWidget {
         border: Border.all(
           color: selected ? Theme.of(context).colorScheme.primary : Colors.black12,
           width: selected ? 3 : 1,
+        ),
+      ),
+    );
+  }
+}
+
+class _MenuTile extends StatelessWidget {
+  const _MenuTile({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.active = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(18);
+    final fg = active ? const Color(0xFF8AB4FF) : Colors.white;
+    return Material(
+      color: active ? const Color(0x334C8DF6) : const Color(0x14FFFFFF),
+      borderRadius: radius,
+      child: InkWell(
+        borderRadius: radius,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 24, color: fg),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.15,
+                  color: active ? fg : Colors.white70,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
